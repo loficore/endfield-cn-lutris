@@ -236,7 +236,10 @@ class CliInstallAndListTests(unittest.TestCase):
 class DoctorSnapshotTests(unittest.TestCase):
     def test_doctor_json_skip_network(self):
         with tempfile.TemporaryDirectory() as tmp:
-            result = run_cli(["doctor", "--skip-network", "--json"], home=Path(tmp))
+            result = run_cli(
+                ["doctor", "--target", "flatpak", "--skip-network", "--json"],
+                home=Path(tmp),
+            )
             self.assertIn(result.returncode, (0, 1), result.stderr)
             report = json.loads(result.stdout)
             self.assertIn("checks", report)
@@ -252,7 +255,16 @@ class DoctorSnapshotTests(unittest.TestCase):
             home = Path(tmp)
             out = home / "snapshot.json"
             result = run_cli(
-                ["snapshot", "--skip-network", "--out", str(out), "--label", "unit-test"],
+                [
+                    "snapshot",
+                    "--target",
+                    "flatpak",
+                    "--skip-network",
+                    "--out",
+                    str(out),
+                    "--label",
+                    "unit-test",
+                ],
                 home=home,
             )
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
@@ -329,7 +341,10 @@ class PrefixTests(unittest.TestCase):
                 encoding="utf-8",
             )
             out = home / "logs.tgz"
-            result = run_cli(["logs", "--out", str(out), "--skip-network"], home=home)
+            result = run_cli(
+                ["logs", "--target", "flatpak", "--out", str(out), "--skip-network"],
+                home=home,
+            )
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
             with tarfile.open(out, "r:gz") as tar:
                 names = tar.getnames()
