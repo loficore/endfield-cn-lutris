@@ -23,6 +23,7 @@ def load_cli_module():
     loader = importlib.machinery.SourceFileLoader("endfield_cn_cli", str(CLI))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[loader.name] = module
     loader.exec_module(module)
     return module
 
