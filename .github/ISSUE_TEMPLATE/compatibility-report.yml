@@ -1,0 +1,98 @@
+name: 兼容性报告
+description: 报告国服官服终末地在 Lutris + DW-Proton 下的测试结果或故障
+title: "[兼容性] "
+labels:
+  - compatibility
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请先运行 `./scripts/endfield-cn doctor`，必要时用 `./scripts/endfield-cn logs` 生成脱敏归档。
+        上传前请自行检查日志，删除账号、UID、邮箱、聊天记录等隐私信息。请勿上传游戏本体或官方安装包。
+  - type: dropdown
+    id: result
+    attributes:
+      label: 测试结果
+      options:
+        - 可以安装并进入游戏
+        - 可以安装启动器，但无法启动游戏
+        - 安装启动器失败
+        - 其他问题
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: 系统与内核
+      placeholder: 例如 Fedora 45 Kinoite / 7.3.8-300.fc45.x86_64
+    validations:
+      required: true
+  - type: input
+    id: session
+    attributes:
+      label: 桌面会话与显卡驱动
+      placeholder: 例如 KDE Wayland / RTX 4060 Laptop / NVIDIA 620.85.02 / Vulkan 1.4.357
+    validations:
+      required: true
+  - type: dropdown
+    id: lutris
+    attributes:
+      label: Lutris 安装方式与版本
+      options:
+        - Flatpak (net.lutris.Lutris)
+        - 原生包
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: dwproton
+    attributes:
+      label: DW-Proton 版本
+      placeholder: 例如 dwproton-11.0-19
+    validations:
+      required: true
+  - type: input
+    id: game_version
+    attributes:
+      label: 启动器与游戏版本
+      placeholder: 例如 启动器 1.7.4.1704 / 游戏 1.7.2
+  - type: dropdown
+    id: prefix
+    attributes:
+      label: 前缀状态
+      options:
+        - 全新前缀
+        - 旧前缀升级
+        - 重置/备份后恢复
+        - 不确定
+  - type: dropdown
+    id: checks
+    attributes:
+      label: 已完成的检查
+      multiple: true
+      options:
+        - 安装鹰角启动器
+        - 打开启动器并看到登录界面
+        - 登录账号
+        - 下载/更新游戏本体
+        - 进入游戏标题界面
+        - 进入游戏并运行 10 分钟以上
+        - 退出后再次启动
+  - type: textarea
+    id: symptom
+    attributes:
+      label: 现象与复现步骤
+      description: 请说明发生了什么、出现的错误码/日志片段、是否可稳定复现
+    validations:
+      required: true
+  - type: input
+    id: error_code
+    attributes:
+      label: 错误码或关键报错
+      placeholder: 例如 errorCode 10100 / ACE ntoskrnl.exe.PsGetProcessExitStatus
+  - type: textarea
+    id: doctor
+    attributes:
+      label: doctor 输出或日志
+      description: 粘贴 `./scripts/endfield-cn doctor` 输出，或说明是否附上 logs 归档（请先脱敏）
+      render: text

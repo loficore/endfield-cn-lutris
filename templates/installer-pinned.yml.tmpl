@@ -1,0 +1,44 @@
+name: "Arknights: Endfield"
+game_slug: arknights-endfield
+version: "Launcher (CN) - {{DWPROTON_VERSION}}"
+slug: arknights-endfield-launcher-cn
+runner: wine
+description: 通过国服官方鹰角启动器安装《明日方舟：终末地》（国服官服，锁定 DW-Proton）
+notes: |
+  仅支持国服官服（鹰角官方入口 channel=1/sub_channel=1）。
+  锁定 DW-Proton 版本：{{DWPROTON_VERSION}}
+  DW-Proton SHA512：{{DWPROTON_SHA512}}
+  配套工具与兼容性矩阵：https://github.com/loficore/endfield-cn-lutris
+  本脚本由 loficore/endfield-cn-lutris 生成；Linux 属于非官方支持环境。
+credits: Based on arknights-endfield-launcher; maintained in loficore/endfield-cn-lutris
+script:
+  files:
+    - setup:
+        filename: HypergryphLauncher_endfield_cn.exe
+        referer: https://endfield.hypergryph.com/
+        url: https://launcher.hypergryph.com/launcher/get_latest_launcher?appcode=abYeZZ16BPluCFyT&ta=endfield&channel=1&sub_channel=1
+  game:
+    exe: drive_c/Program Files/Hypergryph Launcher/Launcher.exe
+    prefix: $GAMEDIR
+  wine:
+    version: "{{DWPROTON_VERSION}}"
+  system:
+    env:
+      LANG: zh_CN.UTF-8
+      LC_ALL: zh_CN.UTF-8
+  installer:
+    - task:
+        name: create_prefix
+        arch: win64
+        prefix: $GAMEDIR
+        description: 创建 64 位 Wine 前缀
+    - task:
+        name: winetricks
+        app: corefonts
+        prefix: $GAMEDIR
+        description: 安装 corefonts
+    - task:
+        name: wineexec
+        executable: setup
+        prefix: $GAMEDIR
+        description: 运行国服鹰角启动器安装程序

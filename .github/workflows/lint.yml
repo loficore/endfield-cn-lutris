@@ -1,0 +1,56 @@
+name: lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependency
+        run: python3 -m pip install pyyaml
+
+      - name: Compile Python files
+        run: python3 -m py_compile scripts/endfield-cn tests/test_cli.py
+
+      - name: Validate YAML files and template rendering
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          import sys
+          import yaml
+
+          root = Path(".")
+          yaml_files = [
+              root / "installers/arknights-endfield-launcher-cn.yml",
+              root / ".github/ISSUE_TEMPLATE/compatibility-report.yml",
+              root / ".github/workflows/lint.yml",
+          ]
+          for path in yaml_files:
+              with path.open(encoding="utf-8") as handle:
+                  yaml.safe_load(handle)
+              print(f"OK {path}")
+
+          rendered = subprocess.run(
+              [sys.executable, "scripts/endfield-cn", "render", "--stdout"],
+              check=True,
+              capture_output=True,
+              text=True,
+          ).stdout
+          data = yaml.safe_load(rendered)
+          assert data["script"]["wine"]["version"], "missing pinned wine version"
+          assert "Hypergryph Launcher/Launcher.exe" in data["script"]["game"]["exe"]
+          print("OK rendered pinned installer")
+          PY
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v

@@ -1,0 +1,1631 @@
+#!/usr/bin/env python3
+"""endfield-cn: Lutris helper for Arknights: Endfield CN official server.
+
+Uses only the Python standard library so it can run on stock Fedora Kinoite
+and similar immutable distributions.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import platform
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+__version__ = "0.1.0"
+
+APP_NAME = "endfield-cn"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+VERSIONS_FILE = REPO_ROOT / "versions.env"
+TEMPLATE_FILE = REPO_ROOT / "templates" / "installer-pinned.yml.tmpl"
+BASE_INSTALLER_FILE = REPO_ROOT / "installers" / "arknights-endfield-launcher-cn.yml"
+REPO_URL = "https://github.com/loficore/endfield-cn-lutris"
+
+LAUNCHER_ENDPOINT = (
+    "https://launcher.hypergryph.com/launcher/get_latest_launcher"
+    "?appcode=abYeZZ16BPluCFyT&ta=endfield&channel=1&sub_channel=1"
+)
+GAME_API_ENDPOINT = (
+    "https://launcher.hypergryph.com/api/game/get_latest"
+    "?appcode=6LL0KJuqHBVz33WK&channel=1&sub_channel=1"
+)
+RELEASES_GITHUB = "https://api.github.com/repos/dawn-winery/dwproton-mirror/releases"
+RELEASES_DAWN = "https://dawn.wine/api/v1/repos/dawn-winery/dwproton/releases"
+USER_AGENT = f"{APP_NAME}/{__version__} (+{REPO_URL})"
+
+LAUNCHER_REL = PurePosixPath("drive_c/Program Files/Hypergryph Launcher/Launcher.exe")
+GAME_REL = PurePosixPath(
+    "drive_c/Program Files/Hypergryph Launcher/games/Endfield Game/Endfield.exe"
+)
+GAMES_DIR_REL = PurePosixPath("drive_c/Program Files/Hypergryph Launcher/games")
+
+SHA512_RE = re.compile(r"(?i)\b[0-9a-f]{128}\b")
+TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+STATUS_ORDER = ("fail", "warn", "ok", "info")
+STATUS_SYMBOL = {"ok": "[ OK ]", "warn": "[WARN]", "fail": "[FAIL]", "info": "[INFO]"}
+
+
+class CliError(Exception):
+    """User-facing error."""
+
+
+@dataclass(frozen=True)
+class LutrisTarget:
+    kind: str
+    data_dir: Path
+    config_dir: Path
+    cache_dir: Path
+
+    @property
+    def runner_dir(self) -> Path:
+        return self.data_dir / "runners" / "wine"
+
+    @property
+    def games_dir(self) -> Path:
+        return self.data_dir / "games"
+
+
+# ---------------------------------------------------------------------------
+# Generic helpers
+# ---------------------------------------------------------------------------
+
+
+def now_utc() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def stamp() -> str:
+    return datetime.now().strftime("%Y%m%d-%H%M%S")
+
+
+def expand_path(value: str | Path) -> Path:
+    return Path(os.path.abspath(os.path.expanduser(str(value))))
+
+
+def format_bytes(num: float | int | None) -> str:
+    if num is None:
+        return "?"
+    size = float(num)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if abs(size) < 1024.0 or unit == "TiB":
+            return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
+        size /= 1024.0
+    return f"{size:.1f} TiB"
+
+
+def run_cmd(args: list[str], timeout: float = 15) -> subprocess.CompletedProcess[str] | None:
+    try:
+        return subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def load_versions(path: Path = VERSIONS_FILE) -> dict[str, str]:
+    if not path.is_file():
+        raise CliError(f"找不到版本文件: {path}")
+    values: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip().strip("\"'")
+    for required in ("DWPROTON_TESTED", "DWPROTON_TESTED_SHA512", "LAUNCHER_TESTED", "GAME_TESTED"):
+        if not values.get(required):
+            raise CliError(f"versions.env 缺少 {required}")
+    if not TAG_RE.match(values["DWPROTON_TESTED"]):
+        raise CliError(f"versions.env 中 DWPROTON_TESTED 非法: {values['DWPROTON_TESTED']!r}")
+    if not re.fullmatch(r"[0-9a-fA-F]{128}", values["DWPROTON_TESTED_SHA512"]):
+        raise CliError("versions.env 中 DWPROTON_TESTED_SHA512 不是合法的 SHA512")
+    return values
+
+
+def validate_tag(tag: str) -> str:
+    if not tag or not TAG_RE.match(tag) or tag in (".", ".."):
+        raise CliError(f"非法的 DW-Proton 版本 tag: {tag!r}")
+    return tag
+
+
+# ---------------------------------------------------------------------------
+# Lutris path detection
+# ---------------------------------------------------------------------------
+
+
+def flatpak_lutris_status() -> tuple[bool, str]:
+    if not shutil.which("flatpak"):
+        return False, "未安装 flatpak 命令"
+    proc = run_cmd(["flatpak", "info", "net.lutris.Lutris"], timeout=10)
+    if proc is not None and proc.returncode == 0:
+        return True, "已安装（Flatpak net.lutris.Lutris）"
+    return False, "未安装 Flatpak Lutris（net.lutris.Lutris）"
+
+
+def native_lutris_status() -> tuple[bool, str]:
+    binary = shutil.which("lutris")
+    if binary:
+        proc = run_cmd([binary, "--version"], timeout=10)
+        version = ""
+        if proc and proc.returncode == 0:
+            version = proc.stdout.strip().splitlines()[0] if proc.stdout.strip() else ""
+        return True, f"已安装（{binary}" + (f", {version}" if version else "") + "）"
+    if native_target().data_dir.is_dir():
+        return True, f"检测到原生 Lutris 数据目录: {native_target().data_dir}"
+    return False, "未检测到原生 Lutris 命令或数据目录"
+
+
+def flatpak_target() -> LutrisTarget:
+    base = Path.home() / ".var" / "app" / "net.lutris.Lutris"
+    return LutrisTarget(
+        kind="flatpak",
+        data_dir=base / "data" / "lutris",
+        config_dir=base / "config" / "lutris",
+        cache_dir=base / "cache" / "lutris",
+    )
+
+
+def native_target() -> LutrisTarget:
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    cache_home = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return LutrisTarget(
+        kind="native",
+        data_dir=data_home / "lutris",
+        config_dir=config_home / "lutris",
+        cache_dir=cache_home / "lutris",
+    )
+
+
+def resolve_target(kind: str = "auto") -> LutrisTarget:
+    if kind == "flatpak":
+        return flatpak_target()
+    if kind == "native":
+        return native_target()
+    if kind != "auto":
+        raise CliError(f"未知的 Lutris 目标类型: {kind!r}")
+
+    flatpak_installed, _ = flatpak_lutris_status()
+    native_installed, _ = native_lutris_status()
+    fp = flatpak_target()
+    nt = native_target()
+
+    if flatpak_installed or fp.data_dir.is_dir():
+        return fp
+    if native_installed:
+        return nt
+    if shutil.which("flatpak"):
+        return fp
+    return nt
+
+
+def is_runner_dir(path: Path) -> bool:
+    return path.is_dir() and any(
+        (path / marker).is_file()
+        for marker in ("proton", "bin/wine", "files/bin/wine", "dist/bin/wine")
+    )
+
+
+def list_runners(runner_dir: Path) -> list[dict[str, Any]]:
+    runners: list[dict[str, Any]] = []
+    if not runner_dir.is_dir():
+        return runners
+    for entry in sorted(runner_dir.iterdir(), key=lambda p: p.name.lower()):
+        if not entry.is_dir() or entry.is_symlink():
+            continue
+        kind = None
+        if (entry / "proton").is_file():
+            kind = "proton"
+        elif (entry / "bin" / "wine").is_file() or (entry / "files" / "bin" / "wine").is_file():
+            kind = "wine"
+        if kind:
+            runners.append({"name": entry.name, "kind": kind, "path": str(entry)})
+    return runners
+
+
+def lutris_has_umu(target: LutrisTarget) -> tuple[bool | None, str]:
+    if target.kind == "flatpak":
+        installed, _ = flatpak_lutris_status()
+        if not installed:
+            return None, "Flatpak Lutris 未安装，无法检查 umu"
+        proc = run_cmd(
+            ["flatpak", "run", "--command=sh", "net.lutris.Lutris", "-c", "command -v umu-run || true"],
+            timeout=20,
+        )
+        if proc is not None and proc.returncode == 0 and proc.stdout.strip():
+            return True, f"Flatpak Lutris 沙盒内可用: {proc.stdout.strip().splitlines()[0]}"
+        return False, "Flatpak Lutris 沙盒内未找到 umu-run；Proton 类型 runner 可能无法被识别"
+    for candidate in (shutil.which("umu-run"), "/usr/share/umu/umu-run", "/usr/local/share/umu/umu-run"):
+        if candidate and Path(candidate).exists():
+            return True, f"已找到: {candidate}"
+    return False, "未找到 umu-run；原生 Lutris 使用 Proton 类型 runner 可能需要安装 umu-launcher"
+
+
+# ---------------------------------------------------------------------------
+# Host environment probing
+# ---------------------------------------------------------------------------
+
+
+def os_pretty_name() -> str:
+    try:
+        for line in Path("/etc/os-release").read_text(encoding="utf-8").splitlines():
+            if line.startswith("PRETTY_NAME="):
+                return line.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    return platform.platform()
+
+
+def cpu_model() -> str:
+    try:
+        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.lower().startswith("model name"):
+                return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return platform.processor() or "unknown"
+
+
+def memory_info() -> dict[str, float]:
+    info: dict[str, float] = {}
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] in ("MemTotal:", "MemAvailable:", "SwapTotal:"):
+                info[parts[0].rstrip(":")] = int(parts[1]) * 1024
+    except (OSError, ValueError):
+        pass
+    return {
+        "total_gib": info.get("MemTotal", 0) / 1024**3,
+        "available_gib": info.get("MemAvailable", 0) / 1024**3,
+        "swap_gib": info.get("SwapTotal", 0) / 1024**3,
+    }
+
+
+def detect_vulkan() -> dict[str, Any]:
+    result: dict[str, Any] = {"tool": "none", "devices": [], "note": ""}
+    if shutil.which("vulkaninfo"):
+        proc = run_cmd(["vulkaninfo", "--summary"], timeout=20)
+        if proc is not None and proc.returncode == 0:
+            out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            devices: list[dict[str, str]] = []
+            current: dict[str, str] | None = None
+            for line in out.splitlines():
+                if re.match(r"^\s*GPU\d+\s*:", line):
+                    if current is not None:
+                        devices.append(current)
+                    current = {}
+                    continue
+                if current is None:
+                    continue
+                match = re.match(
+                    r"^\s*(apiVersion|deviceType|deviceName|driverName|driverInfo)\s*=\s*(.+?)\s*$",
+                    line,
+                )
+                if match:
+                    current[match.group(1)] = match.group(2)
+            if current is not None:
+                devices.append(current)
+            normalized = [
+                {
+                    "name": d.get("deviceName", "unknown"),
+                    "driver": d.get("driverName", ""),
+                    "driver_info": d.get("driverInfo", ""),
+                    "api_version": d.get("apiVersion", ""),
+                    "type": d.get("deviceType", ""),
+                }
+                for d in devices
+            ]
+            result.update(tool="vulkaninfo", devices=normalized)
+            return result
+        result["note"] = "vulkaninfo 执行失败"
+    proc = run_cmd(
+        ["nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader"],
+        timeout=10,
+    )
+    if proc is not None and proc.returncode == 0 and proc.stdout.strip():
+        devices = []
+        for line in proc.stdout.strip().splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            if parts and parts[0]:
+                devices.append(
+                    {
+                        "name": parts[0],
+                        "driver": "NVIDIA",
+                        "driver_info": parts[1] if len(parts) > 1 else "",
+                        "api_version": "",
+                        "type": "",
+                    }
+                )
+        result.update(tool="nvidia-smi", devices=devices)
+        return result
+    nv_version = Path("/proc/driver/nvidia/version")
+    if nv_version.is_file():
+        text = nv_version.read_text(encoding="utf-8", errors="replace").strip()
+        result.update(
+            tool="proc",
+            devices=[
+                {
+                    "name": "NVIDIA GPU",
+                    "driver": "NVIDIA",
+                    "driver_info": text.splitlines()[0] if text else "",
+                    "api_version": "",
+                    "type": "",
+                }
+            ],
+        )
+    return result
+
+
+def is_software_vulkan(device: dict[str, str]) -> bool:
+    text = f"{device.get('driver', '')} {device.get('driver_info', '')} {device.get('name', '')}".lower()
+    return "llvmpipe" in text or "lavapipe" in text or "swiftshader" in text
+
+
+def discover_prefixes(target: LutrisTarget) -> list[Path]:
+    found: set[Path] = set()
+    games_home = Path.home() / "Games"
+    if games_home.is_dir():
+        for candidate in games_home.glob("arknights-endfield*"):
+            if candidate.is_dir() and looks_like_prefix(candidate):
+                found.add(candidate)
+    for base in (target.config_dir / "games", target.data_dir / "games"):
+        if not base.is_dir():
+            continue
+        for yml in base.glob("*.yml"):
+            try:
+                text = yml.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if "Endfield" not in text and "Hypergryph" not in text and "arknights-endfield" not in yml.name:
+                continue
+            match = re.search(r"^\s*prefix:\s*['\"]?([^'\"\n]+?)['\"]?\s*$", text, re.MULTILINE)
+            if not match:
+                continue
+            raw = match.group(1).strip()
+            if "$" in raw:
+                continue
+            candidate = expand_path(raw)
+            if candidate.is_dir() and looks_like_prefix(candidate):
+                found.add(candidate)
+    return sorted(found)
+
+
+def looks_like_prefix(path: Path) -> bool:
+    return (path / "drive_c").is_dir() or (path / "system.reg").is_file()
+
+
+def describe_prefix(path: Path) -> dict[str, Any]:
+    launcher = path / LAUNCHER_REL
+    game = path / GAME_REL
+    return {
+        "path": str(path),
+        "exists": path.is_dir(),
+        "prefix_markers": looks_like_prefix(path),
+        "launcher": str(launcher),
+        "launcher_exists": launcher.is_file(),
+        "game": str(game),
+        "game_exists": game.is_file(),
+        "games_dir": str(path / GAMES_DIR_REL),
+        "games_dir_exists": (path / GAMES_DIR_REL).is_dir(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Network helpers
+# ---------------------------------------------------------------------------
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
+
+
+def http_request(
+    url: str,
+    *,
+    method: str = "GET",
+    timeout: float = 25,
+    data: bytes | None = None,
+    follow_redirects: bool = True,
+) -> tuple[int, dict[str, str], bytes]:
+    headers = {"User-Agent": USER_AGENT, "Accept": "*/*"}
+    request = urllib.request.Request(url, method=method, headers=headers, data=data)
+    opener = (
+        urllib.request.build_opener()
+        if follow_redirects
+        else urllib.request.build_opener(_NoRedirectHandler)
+    )
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            return response.status, dict(response.headers.items()), response.read()
+    except urllib.error.HTTPError as exc:
+        headers_dict = dict(exc.headers.items()) if exc.headers else {}
+        body = b""
+        try:
+            body = exc.read()
+        except Exception:
+            pass
+        if not follow_redirects and exc.code in (301, 302, 303, 307, 308):
+            return exc.code, headers_dict, body
+        raise CliError(f"HTTP {exc.code} 请求失败: {url}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise CliError(f"网络请求失败: {url}: {exc}") from exc
+
+
+def fetch_json(url: str, timeout: float = 25) -> Any:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "application/vnd.github+json, application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            payload = response.read()
+    except urllib.error.HTTPError as exc:
+        hint = ""
+        if exc.code == 403:
+            hint = "（GitHub API 可能已触发未认证限流，可稍后重试或改用 --source dawn）"
+        raise CliError(f"HTTP {exc.code} 获取数据失败: {url}{hint}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise CliError(f"网络请求失败: {url}: {exc}") from exc
+    try:
+        return json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CliError(f"响应不是合法 JSON: {url}") from exc
+
+
+def check_launcher_endpoint() -> tuple[str, str]:
+    try:
+        status, headers, _ = http_request(
+            LAUNCHER_ENDPOINT, method="GET", timeout=15, follow_redirects=False
+        )
+    except CliError as exc:
+        return "warn", str(exc)
+    lower_headers = {k.lower(): v for k, v in headers.items()}
+    location = lower_headers.get("location", "")
+    filename = PurePosixPath(urllib.parse.urlparse(location).path).name if location else ""
+    if 300 <= status < 400 and "HypergryphLauncher" in filename and "endfield" in filename:
+        return "ok", f"官方入口返回 {status} -> {filename}"
+    if status == 200:
+        return "ok", "官方入口直接返回 200"
+    return "warn", f"官方入口返回 HTTP {status}，Location={location or '(空)'}"
+
+
+def check_game_api(versions: dict[str, str]) -> tuple[str, str]:
+    try:
+        data = fetch_json(GAME_API_ENDPOINT, timeout=15)
+    except CliError as exc:
+        return "warn", str(exc)
+    version = str(data.get("version", "")) if isinstance(data, dict) else ""
+    if not version:
+        return "warn", "游戏版本接口未返回 version 字段"
+    tested = versions.get("GAME_TESTED", "")
+    if tested and version == tested:
+        return "ok", f"国服官方游戏包 {version}（与实测基线一致）"
+    return "info", f"国服官方游戏包 {version}（实测基线 {tested or '未记录'}，可能已更新）"
+
+
+# ---------------------------------------------------------------------------
+# DW-Proton release handling
+# ---------------------------------------------------------------------------
+
+
+def parse_sha512(text: str) -> str:
+    match = SHA512_RE.search(text)
+    if not match:
+        raise CliError("未在 .sha512sum 内容中找到合法的 SHA512 值")
+    return match.group(0).lower()
+
+
+def rewrite_asset_url(url: str, mirror: str | None) -> str:
+    if not mirror:
+        return url
+    mirror = mirror.strip()
+    if not re.match(r"^https?://", mirror):
+        raise CliError("--mirror 必须是 http:// 或 https:// 开头的 URL 前缀，例如 https://gh-proxy.org/https://github.com/")
+    if "{url}" in mirror:
+        return mirror.replace("{url}", url)
+    return mirror.rstrip("/") + "/" + url
+
+
+def fetch_releases(source: str = "auto", limit: int = 10) -> list[dict[str, Any]]:
+    sources = ["github", "dawn"] if source == "auto" else [source]
+    errors: list[str] = []
+    for src in sources:
+        url = (
+            f"{RELEASES_GITHUB}?per_page={limit}"
+            if src == "github"
+            else f"{RELEASES_DAWN}?limit={limit}"
+        )
+        try:
+            data = fetch_json(url)
+            if not isinstance(data, list) or not data:
+                raise CliError("响应为空或格式异常")
+            releases: list[dict[str, Any]] = []
+            for raw in data[:limit]:
+                if raw.get("draft"):
+                    continue
+                tag = raw.get("tag_name") or raw.get("name")
+                if not tag:
+                    continue
+                assets: dict[str, dict[str, Any]] = {}
+                for asset in raw.get("assets", []) or []:
+                    name = asset.get("name")
+                    asset_url = asset.get("browser_download_url") or asset.get("download_url")
+                    if name and asset_url:
+                        assets[name] = {"url": asset_url, "size": asset.get("size", 0)}
+                releases.append(
+                    {
+                        "tag": str(tag),
+                        "published_at": raw.get("published_at") or raw.get("created_at") or "",
+                        "prerelease": bool(raw.get("prerelease")),
+                        "source": src,
+                        "assets": assets,
+                    }
+                )
+            if not releases:
+                raise CliError("未找到有效发布记录")
+            return releases
+        except CliError as exc:
+            errors.append(f"{src}: {exc}")
+    raise CliError("获取 DW-Proton 发布信息失败: " + "; ".join(errors))
+
+
+def find_release(tag: str, source: str = "auto", limit: int = 50) -> dict[str, Any]:
+    releases = fetch_releases(source=source, limit=limit)
+    for release in releases:
+        if release["tag"] == tag:
+            return release
+    available = ", ".join(r["tag"] for r in releases[:8])
+    raise CliError(f"未在发布列表中找到 {tag}；可用版本示例: {available}（也可用 --archive + --sha512 离线安装）")
+
+
+def pick_release_assets(release: dict[str, Any]) -> tuple[str, dict[str, Any], str | None, dict[str, Any] | None]:
+    assets: dict[str, dict[str, Any]] = release["assets"]
+    archive_names = sorted(name for name in assets if name.endswith("-x86_64.tar.xz"))
+    if not archive_names:
+        raise CliError(f"{release['tag']} 没有 x86_64 tar.xz 资源")
+    archive_name = archive_names[0]
+    checksum_name = archive_name[: -len(".tar.xz")] + ".sha512sum"
+    if checksum_name not in assets:
+        checksum_candidates = [name for name in assets if name.endswith(".sha512sum")]
+        checksum_name = checksum_candidates[0] if checksum_candidates else None
+    checksum_asset = assets.get(checksum_name) if checksum_name else None
+    return archive_name, assets[archive_name], checksum_name, checksum_asset
+
+
+def download_file(url: str, destination: Path, expected_size: int | None = None) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    part = destination.with_name(destination.name + ".part")
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response, part.open("wb") as handle:
+            total = expected_size or response.headers.get("Content-Length")
+            total_int = int(total) if total and str(total).isdigit() else None
+            done = 0
+            while True:
+                chunk = response.read(1024 * 1024)
+                if not chunk:
+                    break
+                handle.write(chunk)
+                done += len(chunk)
+                if total_int and sys.stderr.isatty():
+                    percent = min(100, int(done * 100 / total_int))
+                    print(f"\r下载进度: {percent:3d}% ({format_bytes(done)} / {format_bytes(total_int)})", end="", file=sys.stderr, flush=True)
+            if sys.stderr.isatty():
+                print("", file=sys.stderr)
+    except urllib.error.HTTPError as exc:
+        part.unlink(missing_ok=True)
+        raise CliError(f"下载失败 HTTP {exc.code}: {url}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        part.unlink(missing_ok=True)
+        raise CliError(f"下载失败: {url}: {exc}") from exc
+    if expected_size and part.stat().st_size != expected_size:
+        part.unlink(missing_ok=True)
+        raise CliError(f"下载文件大小不符: 期望 {expected_size}，实际 {part.stat().st_size}")
+    os.replace(part, destination)
+
+
+def sha512_file(path: Path) -> str:
+    digest = hashlib.sha512()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_sha512(path: Path, expected: str) -> None:
+    actual = sha512_file(path)
+    if actual.lower() != expected.lower():
+        raise CliError(
+            f"SHA512 校验失败: {path.name}\n  期望: {expected.lower()}\n  实际: {actual.lower()}"
+        )
+
+
+def _check_tar_member(member: tarfile.TarInfo) -> None:
+    posix = PurePosixPath(member.name)
+    if posix.is_absolute() or ".." in posix.parts:
+        raise CliError(f"压缩包包含不安全路径: {member.name}")
+    if member.isdev() or member.isfifo():
+        raise CliError(f"压缩包包含特殊设备文件: {member.name}")
+    if member.issym() or member.islnk():
+        link = PurePosixPath(member.linkname)
+        if link.is_absolute() or ".." in link.parts:
+            raise CliError(f"压缩包包含不安全链接: {member.name} -> {member.linkname}")
+
+
+def install_runner_from_archive(archive: Path, runner_dir: Path, tag: str, *, force: bool = False) -> Path:
+    validate_tag(tag)
+    dest = runner_dir / tag
+    if dest.exists() and not force:
+        raise CliError(f"目标已存在: {dest}（使用 --force 覆盖）")
+    runner_dir.mkdir(parents=True, exist_ok=True)
+    staging = runner_dir / f".{tag}.tmp-{os.getpid()}-{int(time.time())}"
+    backup: Path | None = None
+    try:
+        staging.mkdir()
+        try:
+            with tarfile.open(archive, "r:*") as tar:
+                members = tar.getmembers()
+                for member in members:
+                    _check_tar_member(member)
+                extract_kwargs: dict[str, Any] = {"path": staging}
+                if hasattr(tarfile, "data_filter"):
+                    extract_kwargs["filter"] = "data"
+                tar.extractall(**extract_kwargs)
+        except (tarfile.TarError, OSError) as exc:
+            raise CliError(f"解压失败: {archive}: {exc}") from exc
+
+        entries = list(staging.iterdir())
+        root = staging
+        if len(entries) == 1 and entries[0].is_dir() and not entries[0].is_symlink():
+            root = entries[0]
+
+        candidates = ["proton", "bin/wine", "files/bin/wine", "dist/bin/wine"]
+        if not any((root / candidate).is_file() for candidate in candidates):
+            raise CliError(
+                "压缩包解压后未找到 proton / bin/wine / files/bin/wine，拒绝安装"
+            )
+        for executable in ("proton", "files/bin/wine", "dist/bin/wine", "bin/wine"):
+            candidate = root / executable
+            if candidate.is_file() and not os.access(candidate, os.X_OK):
+                try:
+                    candidate.chmod(candidate.stat().st_mode | 0o111)
+                except OSError:
+                    pass
+
+        if dest.exists() or dest.is_symlink():
+            backup = runner_dir / f".{tag}.old-{os.getpid()}-{int(time.time())}"
+            os.replace(dest, backup)
+        try:
+            os.replace(root, dest)
+        except OSError:
+            if backup is not None and backup.exists() and not dest.exists():
+                os.replace(backup, dest)
+            raise
+        if backup is not None:
+            if backup.is_dir() and not backup.is_symlink():
+                shutil.rmtree(backup, ignore_errors=True)
+            else:
+                backup.unlink(missing_ok=True)
+        return dest
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+def render_installer(tag: str, sha512: str) -> str:
+    validate_tag(tag)
+    if not TEMPLATE_FILE.is_file():
+        raise CliError(f"找不到模板文件: {TEMPLATE_FILE}")
+    template = TEMPLATE_FILE.read_text(encoding="utf-8")
+    rendered = template.replace("{{DWPROTON_VERSION}}", tag).replace(
+        "{{DWPROTON_SHA512}}", sha512.lower()
+    )
+    if "{{" in rendered or "}}" in rendered:
+        raise CliError("模板中仍有未替换的占位符")
+    return rendered
+
+
+def sha_for_tag(versions: dict[str, str], tag: str) -> str:
+    if tag == versions["DWPROTON_TESTED"]:
+        return versions["DWPROTON_TESTED_SHA512"]
+    return "未在 versions.env 中记录（非锁定基线）"
+
+
+def default_render_path(tag: str) -> Path:
+    return REPO_ROOT / "build" / f"arknights-endfield-launcher-cn-{tag}.yml"
+
+
+# ---------------------------------------------------------------------------
+# Doctor
+# ---------------------------------------------------------------------------
+
+
+def collect_doctor(target_kind: str = "auto", skip_network: bool = False) -> dict[str, Any]:
+    versions = load_versions()
+    target = resolve_target(target_kind)
+    checks: list[dict[str, str]] = []
+
+    def add(status: str, name: str, detail: str) -> None:
+        checks.append({"status": status, "name": name, "detail": detail})
+
+    # OS / arch / CPU
+    add("ok", "系统", f"{os_pretty_name()}，内核 {platform.release()}")
+    machine = platform.machine()
+    if machine != "x86_64":
+        add("fail", "架构", f"{machine}（终末地 PC 版仅支持 x86_64）")
+    else:
+        add("ok", "架构", "x86_64")
+    add("ok", "CPU", cpu_model())
+
+    mem = memory_info()
+    if mem["total_gib"] and mem["total_gib"] < 14.5:
+        add("warn", "内存", f"总计 {mem['total_gib']:.1f} GiB，可用 {mem['available_gib']:.1f} GiB；官方最低要求 16GB")
+    elif mem["available_gib"] and mem["available_gib"] < 4.0:
+        add("warn", "内存", f"总计 {mem['total_gib']:.1f} GiB，当前可用仅 {mem['available_gib']:.1f} GiB，建议关闭占内存的程序")
+    else:
+        add("ok", "内存", f"总计 {mem['total_gib']:.1f} GiB，可用 {mem['available_gib']:.1f} GiB，Swap {mem['swap_gib']:.1f} GiB")
+
+    # Disk
+    try:
+        usage = shutil.disk_usage(str(Path.home()))
+        free_gib = usage.free / 1024**3
+        detail = f"主目录所在分区剩余 {free_gib:.1f} GiB；建议至少 90–100 GiB（安装约 50 GiB + 解压约 40 GiB）"
+        if free_gib < 90:
+            add("fail", "磁盘", detail)
+        elif free_gib < 110:
+            add("warn", "磁盘", detail)
+        else:
+            add("ok", "磁盘", detail)
+    except OSError as exc:
+        free_gib = None
+        add("warn", "磁盘", f"无法读取磁盘余量: {exc}")
+
+    # GPU / Vulkan
+    vulkan = detect_vulkan()
+    real_devices = [d for d in vulkan["devices"] if not is_software_vulkan(d)]
+    if real_devices:
+        desc = "; ".join(
+            f"{d['name']} ({d.get('driver', '')} {d.get('driver_info', '')}".strip()
+            + (f", Vulkan {d['api_version']}" if d.get("api_version") else "")
+            + ")"
+            for d in real_devices
+        )
+        add("ok", "显卡/Vulkan", desc)
+    elif vulkan["devices"]:
+        add("warn", "显卡/Vulkan", "只检测到软件 Vulkan（llvmpipe）；需要可用的 NVIDIA/AMD/Intel Vulkan 驱动")
+    else:
+        add("warn", "显卡/Vulkan", f"未检测到可用 Vulkan 设备（{vulkan.get('note') or 'vulkaninfo/nvidia-smi 不可用'}）")
+
+    # Chinese fonts
+    if shutil.which("fc-list"):
+        proc = run_cmd(["fc-list", ":lang=zh"], timeout=15)
+        count = len([line for line in (proc.stdout or "").splitlines() if line.strip()]) if proc and proc.returncode == 0 else 0
+        if count:
+            add("ok", "中文字体", f"fontconfig 检测到 {count} 个中文字体条目")
+        else:
+            add("warn", "中文字体", "未检测到中文字体；启动器可能显示方块，可安装 Noto Sans CJK / MiSans")
+    else:
+        add("warn", "中文字体", "未找到 fc-list 命令，无法检查中文字体")
+
+    # Lutris
+    flatpak_installed, flatpak_detail = flatpak_lutris_status()
+    native_installed, native_detail = native_lutris_status()
+    add("ok" if flatpak_installed else "info", "Lutris (Flatpak)", flatpak_detail)
+    add("ok" if native_installed else "info", "Lutris (原生)", native_detail)
+    if target.data_dir.is_dir():
+        add("ok", "Lutris 目标", f"{target.kind}: {target.data_dir}")
+    else:
+        add(
+            "warn",
+            "Lutris 目标",
+            f"选择 {target.kind}，但数据目录尚不存在: {target.data_dir}（确认已安装对应版本 Lutris）",
+        )
+
+    runners = list_runners(target.runner_dir)
+    dw_runners = [r for r in runners if "dwproton" in r["name"].lower() or "dw-proton" in r["name"].lower()]
+    tested = versions["DWPROTON_TESTED"]
+    tested_runner = next((r for r in runners if r["name"] == tested), None)
+    if tested_runner:
+        add("ok", "DW-Proton", f"已安装锁定版本 {tested}（{tested_runner['path']}）")
+    elif dw_runners:
+        add(
+            "warn",
+            "DW-Proton",
+            f"未安装锁定版本 {tested}；已安装: {', '.join(r['name'] for r in dw_runners)}",
+        )
+    else:
+        add(
+            "warn",
+            "DW-Proton",
+            f"未在 {target.runner_dir} 检测到 DW-Proton；运行: endfield-cn dwproton install {tested} --target {target.kind}",
+        )
+
+    umu_ok, umu_detail = lutris_has_umu(target)
+    if umu_ok is True:
+        add("ok", "umu-run", umu_detail)
+    elif umu_ok is False:
+        add("warn", "umu-run", umu_detail)
+    else:
+        add("info", "umu-run", umu_detail)
+
+    # Prefix discovery
+    prefixes = [describe_prefix(path) for path in discover_prefixes(target)]
+    if prefixes:
+        details = []
+        for item in prefixes:
+            state = []
+            state.append("Launcher.exe 存在" if item["launcher_exists"] else "缺少 Launcher.exe")
+            state.append("Endfield.exe 存在" if item["game_exists"] else "未下载游戏本体")
+            details.append(f"{item['path']}（{'，'.join(state)}）")
+        add("info", "已有前缀", "；".join(details))
+    else:
+        add("info", "已有前缀", "未自动发现已有终末地前缀（未安装或使用自定义目录）")
+
+    # Network
+    launcher_check = None
+    game_check = None
+    if skip_network:
+        add("info", "国服官方入口", "已跳过网络检查（--skip-network）")
+        add("info", "游戏版本接口", "已跳过网络检查（--skip-network）")
+    else:
+        status, detail = check_launcher_endpoint()
+        launcher_check = {"status": status, "detail": detail}
+        add(status, "国服官方入口", detail)
+        status, detail = check_game_api(versions)
+        game_check = {"status": status, "detail": detail}
+        add(status, "游戏版本接口", detail)
+
+    summary = {key: sum(1 for c in checks if c["status"] == key) for key in ("ok", "warn", "fail", "info")}
+    prefix_count = len(prefixes)
+    report: dict[str, Any] = {
+        "generated_at": now_utc(),
+        "tool": {"name": APP_NAME, "version": __version__, "repo": REPO_URL},
+        "target": {
+            "kind": target.kind,
+            "data_dir": str(target.data_dir),
+            "config_dir": str(target.config_dir),
+            "runner_dir": str(target.runner_dir),
+            "cache_dir": str(target.cache_dir),
+            "exists": target.data_dir.is_dir(),
+        },
+        "versions": versions,
+        "host": {
+            "os": os_pretty_name(),
+            "kernel": platform.release(),
+            "arch": machine,
+            "cpu": cpu_model(),
+            "memory": mem,
+            "disk_free_gib": free_gib,
+            "session_type": os.environ.get("XDG_SESSION_TYPE", ""),
+            "desktop": os.environ.get("XDG_CURRENT_DESKTOP", ""),
+            "wayland_display": os.environ.get("WAYLAND_DISPLAY", ""),
+            "vulkan": vulkan,
+        },
+        "lutris": {
+            "flatpak_installed": flatpak_installed,
+            "flatpak_detail": flatpak_detail,
+            "native_installed": native_installed,
+            "native_detail": native_detail,
+            "runners": runners,
+            "dwproton_runners": dw_runners,
+            "tested_installed": bool(tested_runner),
+            "umu": umu_detail,
+        },
+        "prefixes": prefixes,
+        "prefix_count": prefix_count,
+        "network": {"launcher": launcher_check, "game_api": game_check},
+        "checks": checks,
+        "summary": {**summary, "exit_code": 1 if summary["fail"] else 0},
+    }
+    return report
+
+
+def format_doctor(report: dict[str, Any]) -> str:
+    lines = [
+        f"Endfield CN 环境检查（{APP_NAME} {__version__}）",
+        f"生成时间: {report['generated_at']}",
+        f"Lutris 目标: {report['target']['kind']} ({report['target']['data_dir']})",
+        "",
+    ]
+    for check in report["checks"]:
+        lines.append(f"{STATUS_SYMBOL.get(check['status'], '[????]')} {check['name']}: {check['detail']}")
+    s = report["summary"]
+    lines.extend(
+        [
+            "",
+            f"汇总: ok={s['ok']} warn={s['warn']} fail={s['fail']} info={s['info']}",
+            "版本基线: "
+            f"DW-Proton={report['versions']['DWPROTON_TESTED']}, "
+            f"启动器={report['versions']['LAUNCHER_TESTED']}, "
+            f"游戏={report['versions']['GAME_TESTED']}",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    report = collect_doctor(args.target, skip_network=args.skip_network)
+    if args.as_json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(format_doctor(report), end="")
+    return int(report["summary"]["exit_code"])
+
+
+# ---------------------------------------------------------------------------
+# dwproton commands
+# ---------------------------------------------------------------------------
+
+
+def cmd_dwproton_list_remote(args: argparse.Namespace) -> int:
+    releases = fetch_releases(source=args.source, limit=max(1, args.limit))
+    print(f"远端 DW-Proton 版本（来源: {releases[0]['source']}）")
+    for release in releases[: args.limit]:
+        archive_name, archive_asset, _, checksum_asset = (None, None, None, None)
+        try:
+            archive_name, archive_asset, _, checksum_asset = pick_release_assets(release)
+        except CliError:
+            pass
+        size = format_bytes(archive_asset["size"]) if archive_asset else "?"
+        pre = " [pre]" if release["prerelease"] else ""
+        sha = "sha512" if checksum_asset else "无校验文件"
+        print(
+            f"  {release['tag']}{pre}  {release['published_at']}  "
+            f"{archive_name or '?'}  {size}  {sha}"
+        )
+    return 0
+
+
+def cmd_dwproton_list(args: argparse.Namespace) -> int:
+    versions = load_versions()
+    target = resolve_target(args.target)
+    runners = list_runners(target.runner_dir)
+    dw_runners = [
+        r for r in runners if "dwproton" in r["name"].lower() or "dw-proton" in r["name"].lower()
+    ]
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "target": target.kind,
+                    "runner_dir": str(target.runner_dir),
+                    "tested": versions["DWPROTON_TESTED"],
+                    "runners": dw_runners,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+    print(f"Lutris 目标: {target.kind} ({target.runner_dir})")
+    print(f"锁定版本: {versions['DWPROTON_TESTED']}")
+    if not dw_runners:
+        print("未安装任何 DW-Proton。")
+        return 0
+    for runner in dw_runners:
+        marker = " *" if runner["name"] == versions["DWPROTON_TESTED"] else ""
+        print(f"  {runner['name']}{marker}  [{runner['kind']}]  {runner['path']}")
+    return 0
+
+
+def cmd_dwproton_install(args: argparse.Namespace) -> int:
+    versions = load_versions()
+    target = resolve_target(args.target)
+    tag_arg = (args.tag or versions["DWPROTON_TESTED"]).strip()
+    force = bool(args.force)
+    pinned_tag = versions["DWPROTON_TESTED"]
+    pinned_sha = versions["DWPROTON_TESTED_SHA512"].lower()
+
+    if tag_arg != "latest":
+        validate_tag(tag_arg)
+        if not args.force and is_runner_dir(target.runner_dir / tag_arg):
+            print(f"已安装: {target.runner_dir / tag_arg}（如需覆盖请加 --force）")
+            return 0
+
+    release: dict[str, Any] | None = None
+    archive_name: str | None = None
+    archive_asset: dict[str, Any] | None = None
+    checksum_asset: dict[str, Any] | None = None
+
+    if args.archive is not None and tag_arg == "latest":
+        raise CliError("与 --archive 一起使用时必须提供具体版本 tag，不能是 latest")
+
+    if tag_arg == "latest":
+        releases = fetch_releases(source=args.source, limit=1)
+        release = releases[0]
+        tag = validate_tag(release["tag"])
+        if not force and is_runner_dir(target.runner_dir / tag):
+            print(f"已安装: {target.runner_dir / tag}（latest -> {tag}）")
+            return 0
+    else:
+        tag = tag_arg
+
+    need_metadata = args.archive is None or args.sha512 is None
+    if need_metadata:
+        if release is None:
+            release = find_release(tag, source=args.source)
+        archive_name, archive_asset, _, checksum_asset = pick_release_assets(release)
+
+    expected = args.sha512.strip().lower() if args.sha512 else None
+    if expected is not None and not re.fullmatch(r"[0-9a-fA-F]{128}", expected):
+        raise CliError("--sha512 需要 128 位十六进制 SHA512 值")
+
+    if expected is None:
+        if checksum_asset is None:
+            raise CliError("上游没有提供 .sha512sum，请用 --sha512 手动指定校验值")
+        checksum_url = rewrite_asset_url(checksum_asset["url"], args.mirror)
+        _, _, body = http_request(checksum_url, timeout=30)
+        expected = parse_sha512(body.decode("utf-8", errors="replace"))
+
+    if tag == pinned_tag and expected.lower() != pinned_sha:
+        raise CliError(
+            "校验值与 versions.env 中锁定的 SHA512 不一致：\n"
+            f"  versions.env: {pinned_sha}\n"
+            f"  本次期望值:   {expected.lower()}"
+        )
+
+    if args.archive is not None:
+        archive_path = expand_path(args.archive)
+        if not archive_path.is_file():
+            raise CliError(f"离线压缩包不存在: {archive_path}")
+        if archive_name is None:
+            archive_name = archive_path.name
+    else:
+        assert archive_asset is not None
+        assert archive_name is not None
+        cache_dir = Path.home() / ".cache" / "endfield-cn" / "dwproton" / tag
+        archive_path = cache_dir / archive_name
+        if archive_path.is_file() and sha512_file(archive_path) == expected.lower():
+            print(f"复用缓存压缩包: {archive_path}")
+        else:
+            url = rewrite_asset_url(archive_asset["url"], args.mirror)
+            if args.dry_run:
+                print(f"[dry-run] 将下载: {url}")
+                print(f"[dry-run] 将安装到: {target.runner_dir / tag}")
+                return 0
+            print(f"下载 {archive_name} ({format_bytes(archive_asset.get('size'))})...")
+            download_file(url, archive_path, expected_size=archive_asset.get("size") or None)
+
+    if args.dry_run:
+        print(f"[dry-run] 将校验并解压: {archive_path}")
+        print(f"[dry-run] 将安装到: {target.runner_dir / tag}")
+        return 0
+
+    print(f"校验 SHA512: {archive_path.name}")
+    verify_sha512(archive_path, expected)
+    dest = install_runner_from_archive(archive_path, target.runner_dir, tag, force=force)
+    if not args.keep_archive and args.archive is None:
+        archive_path.unlink(missing_ok=True)
+        try:
+            archive_path.parent.rmdir()
+        except OSError:
+            pass
+    print(f"已安装 DW-Proton {tag} -> {dest}")
+    print(f"Lutris 目标: {target.kind} ({target.runner_dir})")
+    print("提示: 若 Lutris 正在运行，请完全重启 Lutris 后再选用该 runner。")
+    return 0
+
+
+def cmd_dwproton_use(args: argparse.Namespace) -> int:
+    versions = load_versions()
+    tag = validate_tag(args.tag)
+    target = resolve_target(args.target)
+    dest = target.runner_dir / tag
+    if not is_runner_dir(dest):
+        raise CliError(
+            f"未在 {target.runner_dir} 找到 runner {tag}；先运行: endfield-cn dwproton install {tag} --target {target.kind}"
+        )
+    rendered = render_installer(tag, sha_for_tag(versions, tag))
+    out = expand_path(args.out) if args.out else default_render_path(tag)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(rendered, encoding="utf-8")
+    print(f"已生成锁定 {tag} 的安装脚本: {out}")
+    print("已有 Lutris 游戏条目时，请在游戏配置 → 运行环境 → Wine 版本中切换为该 runner。")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# render / install
+# ---------------------------------------------------------------------------
+
+
+def cmd_render(args: argparse.Namespace) -> int:
+    versions = load_versions()
+    tag = validate_tag(args.dwproton or versions["DWPROTON_TESTED"])
+    rendered = render_installer(tag, sha_for_tag(versions, tag))
+    if args.stdout:
+        print(rendered, end="")
+        return 0
+    out = expand_path(args.out) if args.out else default_render_path(tag)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(rendered, encoding="utf-8")
+    print(f"已生成: {out}")
+    if tag != versions["DWPROTON_TESTED"]:
+        print("注意: 该版本不在 versions.env 的实测基线中，SHA512 字段为占位值。")
+    return 0
+
+
+def cmd_install(args: argparse.Namespace) -> int:
+    versions = load_versions()
+    tag = validate_tag(args.dwproton or versions["DWPROTON_TESTED"])
+    target = resolve_target(args.target)
+    runner_path = target.runner_dir / tag
+    if not is_runner_dir(runner_path):
+        raise CliError(
+            f"未找到 runner {tag}（{target.runner_dir}）。先运行: "
+            f"endfield-cn dwproton install {tag} --target {target.kind}"
+        )
+    if target.kind == "flatpak":
+        installed, detail = flatpak_lutris_status()
+        if not installed:
+            raise CliError(
+                f"{detail}。请先安装: flatpak install flathub net.lutris.Lutris"
+            )
+        out = target.data_dir / "endfield-cn" / f"installer-{tag}.yml"
+        command = ["flatpak", "run", "net.lutris.Lutris", "-i", str(out)]
+    else:
+        binary = shutil.which("lutris")
+        if not binary:
+            raise CliError("未找到原生 lutris 命令，请安装 Lutris 或改用 --target flatpak")
+        out = default_render_path(tag)
+        command = [binary, "-i", str(out)]
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(render_installer(tag, sha_for_tag(versions, tag)), encoding="utf-8")
+    print(f"已生成锁定脚本: {out}")
+    print("执行:", shlex.join(command))
+    if args.dry_run:
+        return 0
+    try:
+        proc = subprocess.run(command, check=False)
+    except OSError as exc:
+        raise CliError(f"启动 Lutris 失败: {exc}") from exc
+    if proc.returncode != 0:
+        raise CliError(f"Lutris 安装器返回非零退出码: {proc.returncode}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# snapshot / backup / reset / logs
+# ---------------------------------------------------------------------------
+
+
+def cmd_snapshot(args: argparse.Namespace) -> int:
+    report = collect_doctor(args.target, skip_network=args.skip_network)
+    if args.label:
+        report["label"] = args.label
+    out = (
+        expand_path(args.out)
+        if args.out
+        else REPO_ROOT / "build" / "snapshots" / f"snapshot-{stamp()}.json"
+    )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"已写入快照: {out}")
+    print(
+        f"环境: {report['host']['os']} / kernel {report['host']['kernel']} / "
+        f"Lutris {report['target']['kind']} / DW-Proton {report['versions']['DWPROTON_TESTED']}"
+    )
+    return 0
+
+
+def discover_single_prefix(prefix_arg: Path | None, target: LutrisTarget) -> Path:
+    if prefix_arg is not None:
+        path = expand_path(prefix_arg)
+        if not path.is_dir():
+            raise CliError(f"前缀目录不存在: {path}")
+        if not looks_like_prefix(path):
+            raise CliError(f"目录看起来不像 Wine/Proton 前缀（缺少 drive_c 或 system.reg）: {path}")
+        return path
+    prefixes = discover_prefixes(target)
+    if not prefixes:
+        raise CliError("未自动发现终末地前缀，请用 --prefix 明确指定")
+    if len(prefixes) > 1:
+        listing = "\n  ".join(str(p) for p in prefixes)
+        raise CliError(f"发现多个前缀，请用 --prefix 指定：\n  {listing}")
+    return prefixes[0]
+
+
+def backup_prefix(
+    prefix: Path,
+    destination: Path,
+    *,
+    include_game: bool = False,
+) -> dict[str, Any]:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    file_count = 0
+    excluded_game = False
+    total_bytes = 0
+
+    def add_path(tar: tarfile.TarFile, path: Path) -> None:
+        nonlocal file_count, excluded_game, total_bytes
+        rel = path.relative_to(prefix)
+        rel_posix = PurePosixPath(rel.as_posix())
+        if not include_game and (
+            rel_posix == GAMES_DIR_REL or GAMES_DIR_REL in rel_posix.parents
+        ):
+            excluded_game = True
+            return
+        arcname = "." if str(rel) == "." else f"./{rel.as_posix()}"
+        tar.add(path, arcname=arcname, recursive=False)
+        file_count += 1
+        try:
+            if path.is_file() and not path.is_symlink():
+                total_bytes += path.stat().st_size
+        except OSError:
+            pass
+        if path.is_dir() and not path.is_symlink():
+            try:
+                children = sorted(path.iterdir(), key=lambda p: p.name)
+            except OSError:
+                children = []
+            for child in children:
+                add_path(tar, child)
+
+    with tarfile.open(destination, "w:gz") as tar:
+        add_path(tar, prefix)
+        meta = {
+            "created_at": now_utc(),
+            "prefix": str(prefix),
+            "include_game": include_game,
+            "excluded_game_dir": str(GAMES_DIR_REL),
+            "tool_version": __version__,
+        }
+        payload = json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8")
+        info = tarfile.TarInfo(name="endfield-cn-backup.json")
+        info.size = len(payload)
+        info.mode = 0o644
+        tar.addfile(info, io.BytesIO(payload))
+
+    size = destination.stat().st_size
+    print(f"已备份前缀: {destination}")
+    print(f"归档大小: {format_bytes(size)}；条目数: {file_count}；原始文件字节: {format_bytes(total_bytes)}")
+    if excluded_game and not include_game:
+        print(f"已排除游戏本体目录: {GAMES_DIR_REL}（如需包含请加 --include-game）")
+    return {
+        "destination": str(destination),
+        "size": size,
+        "entries": file_count,
+        "excluded_game": excluded_game and not include_game,
+    }
+
+
+def cmd_backup_prefix(args: argparse.Namespace) -> int:
+    target = resolve_target(args.target)
+    prefix = discover_single_prefix(args.prefix, target)
+    out = (
+        expand_path(args.out)
+        if args.out
+        else REPO_ROOT / "build" / "backups" / f"prefix-{prefix.name}-{stamp()}.tar.gz"
+    )
+    backup_prefix(prefix, out, include_game=args.include_game)
+    return 0
+
+
+def cmd_reset_prefix(args: argparse.Namespace) -> int:
+    target = resolve_target("auto")
+    prefix = discover_single_prefix(args.prefix, target)
+    if not args.force and not looks_like_prefix(prefix):
+        raise CliError("目标不像 Wine 前缀，拒绝操作（确认无误可加 --force）")
+    if Path.home() == prefix or prefix == Path("/"):
+        raise CliError("拒绝对主目录或根目录执行重置")
+
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise CliError("非交互模式下必须传入 --yes 才能重置前缀")
+        answer = input(f"将把前缀移动到备份位置（保留原数据）: {prefix}\n输入 yes 继续: ").strip()
+        if answer.lower() != "yes":
+            print("已取消。")
+            return 1
+
+    ts = stamp()
+    backup_path = prefix.with_name(f"{prefix.name}.bak-{ts}")
+    if backup_path.exists():
+        raise CliError(f"备份路径已存在: {backup_path}")
+
+    saved_games: Path | None = None
+    games_dir = prefix / GAMES_DIR_REL
+    if args.keep_game and games_dir.is_dir():
+        saved_games = prefix.with_name(f"{prefix.name}.saved-games-{ts}")
+        if saved_games.exists():
+            raise CliError(f"保存路径已存在: {saved_games}")
+        shutil.move(str(games_dir), str(saved_games))
+
+    os.replace(prefix, backup_path)
+    print(f"已移动旧前缀到: {backup_path}")
+    if saved_games is not None:
+        print(f"已保留游戏本体到: {saved_games}")
+        print("重新安装启动器后，将游戏本体目录移回:")
+        print(f"  {prefix / GAMES_DIR_REL}")
+    print("现在可以通过 Lutris 重新运行安装脚本创建全新前缀。")
+    return 0
+
+
+def redact_text(text: str) -> str:
+    home = str(Path.home())
+    text = text.replace(home, "~")
+    text = re.sub(
+        r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+        "<email>",
+        text,
+    )
+    text = re.sub(
+        r"(?i)\b(token|password|passwd|authorization|cookie|oauth_token|access_token)\b(\s*[:=]\s*)\S+",
+        r"\1\2<redacted>",
+        text,
+    )
+    return text
+
+
+def _collect_prefix_logs(
+    prefix: Path,
+    stage: Path,
+    max_files: int = 25,
+    max_file_size: int = 2 * 1024 * 1024,
+) -> list[str]:
+    collected: list[str] = []
+    roots = [
+        prefix / "drive_c" / "Program Files" / "Hypergryph Launcher",
+        prefix / "drive_c" / "users",
+    ]
+    prune_names = {"games", "cache", "gpucache", "code cache", "d3dscache", "temp", "tmp"}
+    for root in roots:
+        if not root.is_dir() or len(collected) >= max_files:
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            current = Path(dirpath)
+            try:
+                depth = len(current.relative_to(root).parts)
+            except ValueError:
+                depth = 0
+            dirnames[:] = [
+                name
+                for name in dirnames
+                if name.lower() not in prune_names and depth < 8
+            ]
+            for name in filenames:
+                if len(collected) >= max_files:
+                    break
+                if not name.lower().endswith(".log"):
+                    continue
+                file_path = current / name
+                try:
+                    if not file_path.is_file() or file_path.stat().st_size > max_file_size:
+                        continue
+                    rel = file_path.relative_to(prefix)
+                    content = redact_text(file_path.read_text(encoding="utf-8", errors="replace"))
+                except OSError:
+                    continue
+                target = stage / "prefix-logs" / prefix.name / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+                collected.append(str(rel))
+    return collected
+
+
+def collect_logs(
+    output: Path,
+    target: LutrisTarget,
+    *,
+    prefix_arg: Path | None = None,
+    skip_network: bool = True,
+) -> Path:
+    report = collect_doctor(target.kind, skip_network=skip_network)
+    with tempfile.TemporaryDirectory(prefix="endfield-cn-logs-") as tmp:
+        stage = Path(tmp)
+        (stage / "README.txt").write_text(
+            "Endfield CN 诊断归档\n"
+            "包含环境检查、版本信息、Lutris 日志片段和启动器日志片段。\n"
+            "内容已做基础脱敏（家目录、邮箱、常见 token 字段），但发布前请自行检查，\n"
+            "避免泄露账号 UID、聊天信息或其他隐私。\n",
+            encoding="utf-8",
+        )
+        (stage / "doctor.txt").write_text(format_doctor(report), encoding="utf-8")
+        (stage / "doctor.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        if VERSIONS_FILE.is_file():
+            (stage / "versions.env").write_text(VERSIONS_FILE.read_text(encoding="utf-8"), encoding="utf-8")
+
+        # Lutris logs
+        if target.cache_dir.is_dir():
+            for log_file in sorted(target.cache_dir.glob("lutris.log*")):
+                if log_file.is_file() and log_file.stat().st_size <= 5 * 1024 * 1024:
+                    content = redact_text(log_file.read_text(encoding="utf-8", errors="replace"))
+                    (stage / log_file.name).write_text(content, encoding="utf-8")
+
+        # Lutris game configs mentioning Endfield / Hypergryph
+        for base in (target.config_dir / "games", target.data_dir / "games"):
+            if not base.is_dir():
+                continue
+            for yml in sorted(base.glob("*.yml")):
+                try:
+                    content_raw = yml.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                if "Endfield" not in content_raw and "Hypergryph" not in content_raw and "arknights-endfield" not in yml.name:
+                    continue
+                dest = stage / "lutris-games" / yml.name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(redact_text(content_raw), encoding="utf-8")
+
+        # Prefixes
+        prefixes = [expand_path(prefix_arg)] if prefix_arg else discover_prefixes(target)
+        prefix_info_lines: list[str] = []
+        for prefix in prefixes:
+            info = describe_prefix(prefix)
+            prefix_info_lines.append(json.dumps(info, ensure_ascii=False))
+            _collect_prefix_logs(prefix, stage)
+        (stage / "prefixes.txt").write_text(
+            "\n".join(prefix_info_lines) + ("\n" if prefix_info_lines else ""), encoding="utf-8"
+        )
+
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(output, "w:gz") as tar:
+            for item in sorted(stage.iterdir(), key=lambda p: p.name):
+                tar.add(item, arcname=item.name)
+    print(f"已生成诊断归档: {output} ({format_bytes(output.stat().st_size)})")
+    print("提示: 归档已做基础脱敏，但请先检查内容再上传到公开 issue。")
+    return output
+
+
+def cmd_logs(args: argparse.Namespace) -> int:
+    target = resolve_target(args.target)
+    prefix = expand_path(args.prefix) if args.prefix else None
+    if prefix is not None and not prefix.is_dir():
+        raise CliError(f"前缀目录不存在: {prefix}")
+    out = (
+        expand_path(args.out)
+        if args.out
+        else REPO_ROOT / "build" / "logs" / f"endfield-cn-logs-{stamp()}.tgz"
+    )
+    collect_logs(out, target, prefix_arg=prefix, skip_network=args.skip_network)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=APP_NAME,
+        description="国服官服《明日方舟：终末地》Lutris 安装与兼容性管理工具",
+        epilog=f"项目地址: {REPO_URL}",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    p_doctor = sub.add_parser("doctor", help="检查环境、Lutris、DW-Proton 与官方入口")
+    p_doctor.add_argument("--target", choices=["auto", "flatpak", "native"], default="auto")
+    p_doctor.add_argument("--skip-network", action="store_true", help="跳过官方入口网络检查")
+    p_doctor.add_argument("--json", dest="as_json", action="store_true", help="输出 JSON")
+    p_doctor.set_defaults(func=cmd_doctor)
+
+    p_dw = sub.add_parser("dwproton", help="管理 DW-Proton runner")
+    dw_sub = p_dw.add_subparsers(dest="dwproton_command", required=True, metavar="ACTION")
+
+    p_remote = dw_sub.add_parser("list-remote", help="列出远端 DW-Proton 版本")
+    p_remote.add_argument("--limit", type=int, default=10)
+    p_remote.add_argument("--source", choices=["auto", "github", "dawn"], default="auto")
+    p_remote.set_defaults(func=cmd_dwproton_list_remote)
+
+    p_list = dw_sub.add_parser("list", help="列出已安装的 DW-Proton runner")
+    p_list.add_argument("--target", choices=["auto", "flatpak", "native"], default="auto")
+    p_list.add_argument("--json", dest="as_json", action="store_true")
+    p_list.set_defaults(func=cmd_dwproton_list)
+
+    p_install = dw_sub.add_parser("install", help="下载、校验并安装 DW-Proton 到 Lutris runners")
+    p_install.add_argument(
+        "tag",
+        nargs="?",
+        default=None,
+        help="版本 tag；不填则使用 versions.env 中的锁定版本，传 latest 获取最新版",
+    )
+    p_install.add_argument("--target", choices=["auto", "flatpak", "native"], default="auto")
+    p_install.add_argument(
+        "--mirror",
+        default=os.environ.get("ENDFIELD_CN_MIRROR"),
+        help="下载镜像前缀（如 https://gh-proxy.org/https://github.com/）",
+    )
+    p_install.add_argument("--archive", type=Path, help="使用本地 tar.xz 压缩包")
+    p_install.add_argument("--sha512", help="手动指定压缩包 SHA512（离线安装时配合 --archive）")
+    p_install.add_argument("--force", action="store_true", help="覆盖已安装的同一版本")
+    p_install.add_argument("--source", choices=["auto", "github", "dawn"], default="auto")
+    p_install.add_argument("--keep-archive", action="store_true", help="安装后保留缓存压缩包")
+    p_install.add_argument("--dry-run", action="store_true")
+    p_install.set_defaults(func=cmd_dwproton_install)
+
+    p_use = dw_sub.add_parser("use", help="确认已安装某版本并生成锁定安装脚本")
+    p_use.add_argument("tag")
+    p_use.add_argument("--target", choices=["auto", "flatpak", "native"], default="auto")
+    p_use.add_argument("--out", type=Path)
+    p_use.set_defaults(func=cmd_dwproton_use)
+
+    p_render = sub.add_parser("render", help="渲染锁定 DW-Proton 版本的 Lutris 安装脚本")
+    p_render.add_argument("--dwproton", metavar="TAG", help="默认使用 versions.env 的实测版本")
+    p_render.add_argument("--out", type=Path)
+    p_render.add_argument("--stdout", action="store_true")
+    p_render.set_defaults(func=cmd_render)
+
+    p_install_cmd = sub.add_parser("install", help="生成锁定脚本并调用 Lutris 安装器")
+    p_install_cmd.add_argument("--dwproton", metavar="TAG", help="默认使用 versions.env 的实测版本")
+    p_install_cmd.add_argument("--target", choices=["auto", "flatpak", "native"], default="auto")
+    p_install_cmd.add_argument("--dry-run", action="store_true", help="只生成并打印命令，不启动 Lutris")
+    p_install_cmd.set_defaults(func=cmd_install)
+
+    p_snapshot = sub.add_parser("snapshot", help="记录环境与版本快照")
+    p_snapshot.add_argument("--label", default="")
+    p_snapshot.add_argument("--out", type=Path)
+    p_snapshot.add_argument("--target", choices=["auto", "flatpak", "native"], default="auto")
+    p_snapshot.add_argument("--skip-network", action="store_true")
+    p_snapshot.set_defaults(func=cmd_snapshot)
+
+    p_backup = sub.add_parser("backup-prefix", help="备份 Wine/Proton 前缀（默认排除游戏本体）")
+    p_backup.add_argument("--prefix", type=Path)
+    p_backup.add_argument("--out", type=Path)
+    p_backup.add_argument("--include-game", action="store_true", help="把游戏本体也打进归档")
+    p_backup.add_argument("--target", choices=["auto", "flatpak", "native"], default="auto")
+    p_backup.set_defaults(func=cmd_backup_prefix)
+
+    p_reset = sub.add_parser("reset-prefix", help="把旧前缀移到备份位置以便重新安装")
+    p_reset.add_argument("--prefix", type=Path)
+    p_reset.add_argument("--keep-game", action="store_true", help="把游戏本体移到单独目录保留")
+    p_reset.add_argument("--force", action="store_true", help="跳过前缀特征校验")
+    p_reset.add_argument("--yes", action="store_true", help="非交互确认")
+    p_reset.set_defaults(func=cmd_reset_prefix)
+
+    p_logs = sub.add_parser("logs", help="收集脱敏诊断归档")
+    p_logs.add_argument("--prefix", type=Path)
+    p_logs.add_argument("--out", type=Path)
+    p_logs.add_argument("--target", choices=["auto", "flatpak", "native"], default="auto")
+    p_logs.add_argument("--skip-network", action="store_true", default=True)
+    p_logs.set_defaults(func=cmd_logs)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.func(args) or 0)
+    except CliError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\n已取消。", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
