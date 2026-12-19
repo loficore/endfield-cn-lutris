@@ -81,7 +81,7 @@ class RepoAssetsTests(unittest.TestCase):
         self.assertEqual(script["game"]["exe"], "drive_c/Program Files/Hypergryph Launcher/Launcher.exe")
         self.assertEqual(script["game"]["prefix"], "$GAMEDIR")
         task_names = [task["task"]["name"] for task in script["installer"]]
-        self.assertEqual(task_names, ["create_prefix", "winetricks", "wineexec"])
+        self.assertEqual(task_names, ["create_prefix", "wineexec"])
 
     def test_render_pinned_yaml(self):
         versions = CLI_MOD.load_versions()

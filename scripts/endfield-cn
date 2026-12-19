@@ -260,6 +260,22 @@ def list_runners(runner_dir: Path) -> list[dict[str, Any]]:
     return runners
 
 
+def lutris_runtime_status(target: LutrisTarget) -> tuple[list[str], list[str]]:
+    """Return (present, missing) Lutris runtime components used by Wine runner env setup."""
+    runtime_dir = target.data_dir / "runtime"
+    required = ["d3d_extras", "dxvk", "dxvk-nvapi", "vkd3d", "dgvoodoo2", "winetricks"]
+    present: list[str] = []
+    missing: list[str] = []
+    for name in required:
+        path = runtime_dir / name
+        try:
+            has_content = path.is_dir() and any(path.iterdir())
+        except OSError:
+            has_content = False
+        (present if has_content else missing).append(name)
+    return present, missing
+
+
 def lutris_has_umu(target: LutrisTarget) -> tuple[bool | None, str]:
     candidates = [
         target.data_dir / "runtime" / "umu" / "umu-run",
@@ -927,6 +943,18 @@ def collect_doctor(target_kind: str = "auto", skip_network: bool = False) -> dic
         add("warn", "umu-run", umu_detail)
     else:
         add("info", "umu-run", umu_detail)
+
+    runtime_present, runtime_missing = lutris_runtime_status(target)
+    if not target.data_dir.is_dir():
+        add("info", "Lutris 运行时组件", "Lutris 数据目录尚未初始化")
+    elif runtime_missing:
+        add(
+            "warn",
+            "Lutris 运行时组件",
+            f"缺少: {', '.join(runtime_missing)}；在 Lutris 首选项 → 更新 → 检查更新（或等待后台更新完成）",
+        )
+    else:
+        add("ok", "Lutris 运行时组件", f"已安装: {', '.join(runtime_present)}")
 
     # Prefix discovery
     prefixes = [describe_prefix(path) for path in discover_prefixes(target)]

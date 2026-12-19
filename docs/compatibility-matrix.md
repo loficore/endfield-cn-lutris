@@ -36,7 +36,7 @@
 ## 待验证 / 已知问题
 
 - 国服启动器安装完成后 Lutris 是否会自动识别 `dwproton-*`，以及 Flatpak Lutris 内 `umu-run` 的可用性；
-- `winetricks corefonts` 是否为国服启动器必需（如非必需后续可从脚本移除）；
+- ~~`winetricks corefonts` 是否为国服启动器必需~~：实测 Flatpak Lutris 下 winetricks 任务因缺少 D3D Extras 运行时失败，已从脚本移除；需后续确认启动器字体显示正常；
 - 游戏 1.6+ 版本 ACE 反作弊与不同 DW-Proton 版本的组合；
 - Wayland 会话下窗口/输入法与启动器界面的表现；
 - 使用 `--mirror` 通过 GitHub 代理前缀下载的可用性。
