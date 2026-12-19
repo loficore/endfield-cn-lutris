@@ -149,6 +149,44 @@ class HelperTests(unittest.TestCase):
             self.assertTrue(os.access(dest / "proton", os.X_OK))
             self.assertEqual(CLI_MOD.sha512_file(archive), digest)
 
+    def test_install_runner_accepts_relative_internal_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            archive = tmp_path / "dwproton-symlink.tar.xz"
+            with tarfile.open(archive, "w:xz") as tar:
+                def add_bytes(name: str, data: bytes, mode: int = 0o644):
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    info.mode = mode
+                    tar.addfile(info, io.BytesIO(data))
+
+                add_bytes("dwproton-test/proton", b"#!/bin/sh\n", 0o755)
+                add_bytes("dwproton-test/files/bin/wine", b"#!/bin/sh\n", 0o755)
+                add_bytes("dwproton-test/protonfixes/gamefixes-b/292030.py", b"# fix\n")
+                link = tarfile.TarInfo("dwproton-test/protonfixes/gamefixes-a/umu-292030.py")
+                link.type = tarfile.SYMTYPE
+                link.linkname = "../gamefixes-b/292030.py"
+                tar.addfile(link)
+            dest = CLI_MOD.install_runner_from_archive(archive, tmp_path / "runners", "dwproton-test")
+            linked = dest / "protonfixes" / "gamefixes-a" / "umu-292030.py"
+            self.assertTrue(linked.is_symlink())
+            self.assertTrue(linked.is_file())
+
+    def test_install_runner_rejects_escaping_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            archive = tmp_path / "dwproton-evil-link.tar.xz"
+            with tarfile.open(archive, "w:xz") as tar:
+                info = tarfile.TarInfo("dwproton-test/proton")
+                info.size = 4
+                tar.addfile(info, io.BytesIO(b"test"))
+                link = tarfile.TarInfo("dwproton-test/evil")
+                link.type = tarfile.SYMTYPE
+                link.linkname = "../../outside"
+                tar.addfile(link)
+            with self.assertRaises(CLI_MOD.CliError):
+                CLI_MOD.install_runner_from_archive(archive, tmp_path / "runners", "dwproton-test")
+
     def test_install_runner_rejects_traversal(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

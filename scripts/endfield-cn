@@ -247,21 +247,40 @@ def list_runners(runner_dir: Path) -> list[dict[str, Any]]:
 
 
 def lutris_has_umu(target: LutrisTarget) -> tuple[bool | None, str]:
+    candidates = [
+        target.data_dir / "runtime" / "umu" / "umu-run",
+        target.data_dir / "runtime" / "umu" / "umu_run.py",
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return True, f"Lutris 运行时已提供: {candidate}"
+    system_candidates = [
+        "/app/share/umu/umu-run",
+        "/app/share/umu/umu_run.py",
+        "/usr/local/share/umu/umu-run",
+        "/usr/share/umu/umu-run",
+        "/opt/umu/umu-run",
+    ]
     if target.kind == "flatpak":
         installed, _ = flatpak_lutris_status()
-        if not installed:
-            return None, "Flatpak Lutris 未安装，无法检查 umu"
-        proc = run_cmd(
-            ["flatpak", "run", "--command=sh", "net.lutris.Lutris", "-c", "command -v umu-run || true"],
-            timeout=20,
-        )
-        if proc is not None and proc.returncode == 0 and proc.stdout.strip():
-            return True, f"Flatpak Lutris 沙盒内可用: {proc.stdout.strip().splitlines()[0]}"
-        return False, "Flatpak Lutris 沙盒内未找到 umu-run；Proton 类型 runner 可能无法被识别"
-    for candidate in (shutil.which("umu-run"), "/usr/share/umu/umu-run", "/usr/local/share/umu/umu-run"):
-        if candidate and Path(candidate).exists():
-            return True, f"已找到: {candidate}"
-    return False, "未找到 umu-run；原生 Lutris 使用 Proton 类型 runner 可能需要安装 umu-launcher"
+        if installed:
+            script = (
+                "for p in " + " ".join(system_candidates) + "; do "
+                '[ -e "$p" ] && echo "$p" && exit 0; done; '
+                'command -v umu-run || true'
+            )
+            proc = run_cmd(
+                ["flatpak", "run", "--command=sh", "net.lutris.Lutris", "-c", script],
+                timeout=20,
+            )
+            found = (proc.stdout or "").strip().splitlines() if proc and proc.returncode == 0 else []
+            if found:
+                return True, f"Flatpak Lutris 沙盒内可用: {found[0]}"
+        return False, "Flatpak Lutris 尚未下载 umu 运行时；先启动一次 Lutris 让它自动初始化"
+    for system_candidate in [shutil.which("umu-run"), *system_candidates]:
+        if system_candidate and Path(system_candidate).exists():
+            return True, f"已找到: {system_candidate}"
+    return False, "未找到 umu-run；原生 Lutris 使用 Proton 类型 runner 需要启动 Lutris 或安装 umu-launcher"
 
 
 # ---------------------------------------------------------------------------
@@ -674,10 +693,24 @@ def _check_tar_member(member: tarfile.TarInfo) -> None:
         raise CliError(f"压缩包包含不安全路径: {member.name}")
     if member.isdev() or member.isfifo():
         raise CliError(f"压缩包包含特殊设备文件: {member.name}")
-    if member.issym() or member.islnk():
+    if member.issym():
+        link = PurePosixPath(member.linkname)
+        if link.is_absolute():
+            raise CliError(f"压缩包包含绝对符号链接: {member.name} -> {member.linkname}")
+        parts: list[str] = []
+        for part in (posix.parent / link).parts:
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if not parts:
+                    raise CliError(f"压缩包符号链接逃逸出根目录: {member.name} -> {member.linkname}")
+                parts.pop()
+            else:
+                parts.append(part)
+    elif member.islnk():
         link = PurePosixPath(member.linkname)
         if link.is_absolute() or ".." in link.parts:
-            raise CliError(f"压缩包包含不安全链接: {member.name} -> {member.linkname}")
+            raise CliError(f"压缩包包含不安全硬链接: {member.name} -> {member.linkname}")
 
 
 def install_runner_from_archive(archive: Path, runner_dir: Path, tag: str, *, force: bool = False) -> Path:
