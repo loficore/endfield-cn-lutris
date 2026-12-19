@@ -88,16 +88,23 @@ class RepoAssetsTests(unittest.TestCase):
         rendered = CLI_MOD.render_installer(versions["DWPROTON_TESTED"], versions["DWPROTON_TESTED_SHA512"])
         self.assertNotIn("{{", rendered)
         data = yaml.safe_load(rendered)
-        self.assertEqual(data["script"]["wine"]["version"], versions["DWPROTON_TESTED"])
+        self.assertEqual(data["script"]["wine"]["version"], "dwproton-11.0-19-x86_64")
         self.assertEqual(data["script"]["system"]["env"]["LANG"], "zh_CN.UTF-8")
         self.assertIn(versions["DWPROTON_TESTED_SHA512"], data["notes"])
+        self.assertIn("Lutris runner 目录：dwproton-11.0-19-x86_64", data["notes"])
+
+    def test_lutris_runner_name(self):
+        self.assertEqual(CLI_MOD.lutris_runner_name("dwproton-11.0-19"), "dwproton-11.0-19-x86_64")
+        self.assertEqual(CLI_MOD.lutris_runner_name("dwproton-11.0-19-x86_64"), "dwproton-11.0-19-x86_64")
+        with self.assertRaises(CLI_MOD.CliError):
+            CLI_MOD.lutris_runner_name("../evil")
 
     def test_cli_render_stdout(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = run_cli(["render", "--stdout"], home=Path(tmp))
             self.assertEqual(result.returncode, 0, result.stderr)
             data = yaml.safe_load(result.stdout)
-            self.assertEqual(data["script"]["wine"]["version"], "dwproton-11.0-19")
+            self.assertEqual(data["script"]["wine"]["version"], "dwproton-11.0-19-x86_64")
 
 
 class HelperTests(unittest.TestCase):
@@ -143,7 +150,7 @@ class HelperTests(unittest.TestCase):
             digest = make_fake_dwproton_tarball(archive)
             runner_dir = tmp_path / "runners" / "wine"
             dest = CLI_MOD.install_runner_from_archive(archive, runner_dir, "dwproton-test")
-            self.assertEqual(dest, runner_dir / "dwproton-test")
+            self.assertEqual(dest, runner_dir / "dwproton-test-x86_64")
             self.assertTrue((dest / "proton").is_file())
             self.assertTrue((dest / "files" / "bin" / "wine").is_file())
             self.assertTrue(os.access(dest / "proton", os.X_OK))
@@ -220,13 +227,13 @@ class CliInstallAndListTests(unittest.TestCase):
                 home=home,
             )
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-            runner = home / ".var/app/net.lutris.Lutris/data/lutris/runners/wine/dwproton-test"
+            runner = home / ".var/app/net.lutris.Lutris/data/lutris/runners/wine/dwproton-test-x86_64"
             self.assertTrue((runner / "proton").is_file())
 
             listed = run_cli(["dwproton", "list", "--target", "flatpak", "--json"], home=home)
             self.assertEqual(listed.returncode, 0, listed.stderr)
             payload = json.loads(listed.stdout)
-            self.assertIn("dwproton-test", [r["name"] for r in payload["runners"]])
+            self.assertIn("dwproton-test-x86_64", [r["name"] for r in payload["runners"]])
 
             # Without --force it should be idempotent and not fail.
             again = run_cli(
@@ -267,7 +274,7 @@ class CliInstallAndListTests(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("SHA512", result.stderr)
-            runner = home / ".var/app/net.lutris.Lutris/data/lutris/runners/wine/dwproton-test"
+            runner = home / ".var/app/net.lutris.Lutris/data/lutris/runners/wine/dwproton-test-x86_64"
             self.assertFalse(runner.exists())
 
 

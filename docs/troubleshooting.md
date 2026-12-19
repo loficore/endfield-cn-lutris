@@ -51,8 +51,10 @@
 ## Lutris 看不到 DW-Proton / 启动器无法启动
 
 1. 确认安装目标与 Lutris 安装方式一致：
-   - Flatpak Lutris：`~/.var/app/net.lutris.Lutris/data/lutris/runners/wine/<tag>/`，应能看到 `proton` 和 `files/bin/wine`；
-   - 原生 Lutris：`~/.local/share/lutris/runners/wine/<tag>/`。
+   - Flatpak Lutris：`~/.var/app/net.lutris.Lutris/data/lutris/runners/wine/<tag>-x86_64/`，应能看到 `proton` 和 `files/bin/wine`；
+   - 原生 Lutris：`~/.local/share/lutris/runners/wine/<tag>-x86_64/`。
+
+Lutris 会把 Wine 版本名自动规范化为 `<tag>-x86_64`（例如 `dwproton-11.0-19-x86_64`）；如果 runner 目录少了 `-x86_64`，Lutris 会误以为 runner 未安装并尝试从 lutris.net 下载，报“无法获取 wine (...) 的信息”。
 2. 完全退出并重启 Lutris（它只在启动时扫描 runner）。
 3. 检查 `umu-run`：
    - 原生 Lutris 使用 Proton 类型 runner 可能需要安装 `umu-launcher`；

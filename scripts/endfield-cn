@@ -151,6 +151,20 @@ def validate_tag(tag: str) -> str:
     return tag
 
 
+def lutris_runner_name(tag: str) -> str:
+    """Return the directory name Lutris uses for a Wine/Proton build.
+
+    Lutris normalizes Wine versions to carry the system architecture suffix; a
+    custom Proton build installed in runners/wine must therefore be named
+    ``<tag>-x86_64`` (not just ``<tag>``), otherwise the installer tries to
+    download it from lutris.net and fails.
+    """
+    validate_tag(tag)
+    if tag.endswith("-x86_64") or tag.endswith("-i386"):
+        return tag
+    return f"{tag}-x86_64"
+
+
 # ---------------------------------------------------------------------------
 # Lutris path detection
 # ---------------------------------------------------------------------------
@@ -715,11 +729,12 @@ def _check_tar_member(member: tarfile.TarInfo) -> None:
 
 def install_runner_from_archive(archive: Path, runner_dir: Path, tag: str, *, force: bool = False) -> Path:
     validate_tag(tag)
-    dest = runner_dir / tag
+    runner_name = lutris_runner_name(tag)
+    dest = runner_dir / runner_name
     if dest.exists() and not force:
         raise CliError(f"目标已存在: {dest}（使用 --force 覆盖）")
     runner_dir.mkdir(parents=True, exist_ok=True)
-    staging = runner_dir / f".{tag}.tmp-{os.getpid()}-{int(time.time())}"
+    staging = runner_dir / f".{runner_name}.tmp-{os.getpid()}-{int(time.time())}"
     backup: Path | None = None
     try:
         staging.mkdir()
@@ -754,7 +769,7 @@ def install_runner_from_archive(archive: Path, runner_dir: Path, tag: str, *, fo
                     pass
 
         if dest.exists() or dest.is_symlink():
-            backup = runner_dir / f".{tag}.old-{os.getpid()}-{int(time.time())}"
+            backup = runner_dir / f".{runner_name}.old-{os.getpid()}-{int(time.time())}"
             os.replace(dest, backup)
         try:
             os.replace(root, dest)
@@ -778,8 +793,11 @@ def render_installer(tag: str, sha512: str) -> str:
     if not TEMPLATE_FILE.is_file():
         raise CliError(f"找不到模板文件: {TEMPLATE_FILE}")
     template = TEMPLATE_FILE.read_text(encoding="utf-8")
-    rendered = template.replace("{{DWPROTON_VERSION}}", tag).replace(
-        "{{DWPROTON_SHA512}}", sha512.lower()
+    runner_name = lutris_runner_name(tag)
+    rendered = (
+        template.replace("{{DWPROTON_TAG}}", tag)
+        .replace("{{DWPROTON_RUNNER}}", runner_name)
+        .replace("{{DWPROTON_SHA512}}", sha512.lower())
     )
     if "{{" in rendered or "}}" in rendered:
         raise CliError("模板中仍有未替换的占位符")
@@ -885,9 +903,10 @@ def collect_doctor(target_kind: str = "auto", skip_network: bool = False) -> dic
     runners = list_runners(target.runner_dir)
     dw_runners = [r for r in runners if "dwproton" in r["name"].lower() or "dw-proton" in r["name"].lower()]
     tested = versions["DWPROTON_TESTED"]
-    tested_runner = next((r for r in runners if r["name"] == tested), None)
+    tested_runner_name = lutris_runner_name(tested)
+    tested_runner = next((r for r in runners if r["name"] == tested_runner_name), None)
     if tested_runner:
-        add("ok", "DW-Proton", f"已安装锁定版本 {tested}（{tested_runner['path']}）")
+        add("ok", "DW-Proton", f"已安装锁定版本 {tested}（runner: {tested_runner_name}）")
     elif dw_runners:
         add(
             "warn",
@@ -1051,6 +1070,7 @@ def cmd_dwproton_list(args: argparse.Namespace) -> int:
                     "target": target.kind,
                     "runner_dir": str(target.runner_dir),
                     "tested": versions["DWPROTON_TESTED"],
+                    "tested_runner": lutris_runner_name(versions["DWPROTON_TESTED"]),
                     "runners": dw_runners,
                 },
                 ensure_ascii=False,
@@ -1059,12 +1079,12 @@ def cmd_dwproton_list(args: argparse.Namespace) -> int:
         )
         return 0
     print(f"Lutris 目标: {target.kind} ({target.runner_dir})")
-    print(f"锁定版本: {versions['DWPROTON_TESTED']}")
+    print(f"锁定版本: {versions['DWPROTON_TESTED']}（runner 目录: {lutris_runner_name(versions['DWPROTON_TESTED'])}）")
     if not dw_runners:
         print("未安装任何 DW-Proton。")
         return 0
     for runner in dw_runners:
-        marker = " *" if runner["name"] == versions["DWPROTON_TESTED"] else ""
+        marker = " *" if runner["name"] == lutris_runner_name(versions["DWPROTON_TESTED"]) else ""
         print(f"  {runner['name']}{marker}  [{runner['kind']}]  {runner['path']}")
     return 0
 
@@ -1079,8 +1099,8 @@ def cmd_dwproton_install(args: argparse.Namespace) -> int:
 
     if tag_arg != "latest":
         validate_tag(tag_arg)
-        if not args.force and is_runner_dir(target.runner_dir / tag_arg):
-            print(f"已安装: {target.runner_dir / tag_arg}（如需覆盖请加 --force）")
+        if not args.force and is_runner_dir(target.runner_dir / lutris_runner_name(tag_arg)):
+            print(f"已安装: {target.runner_dir / lutris_runner_name(tag_arg)}（如需覆盖请加 --force）")
             return 0
 
     release: dict[str, Any] | None = None
@@ -1095,8 +1115,8 @@ def cmd_dwproton_install(args: argparse.Namespace) -> int:
         releases = fetch_releases(source=args.source, limit=1)
         release = releases[0]
         tag = validate_tag(release["tag"])
-        if not force and is_runner_dir(target.runner_dir / tag):
-            print(f"已安装: {target.runner_dir / tag}（latest -> {tag}）")
+        if not force and is_runner_dir(target.runner_dir / lutris_runner_name(tag)):
+            print(f"已安装: {target.runner_dir / lutris_runner_name(tag)}（latest -> {tag}）")
             return 0
     else:
         tag = tag_arg
@@ -1142,14 +1162,14 @@ def cmd_dwproton_install(args: argparse.Namespace) -> int:
             url = rewrite_asset_url(archive_asset["url"], args.mirror)
             if args.dry_run:
                 print(f"[dry-run] 将下载: {url}")
-                print(f"[dry-run] 将安装到: {target.runner_dir / tag}")
+                print(f"[dry-run] 将安装到: {target.runner_dir / lutris_runner_name(tag)}")
                 return 0
             print(f"下载 {archive_name} ({format_bytes(archive_asset.get('size'))})...")
             download_file(url, archive_path, expected_size=archive_asset.get("size") or None)
 
     if args.dry_run:
         print(f"[dry-run] 将校验并解压: {archive_path}")
-        print(f"[dry-run] 将安装到: {target.runner_dir / tag}")
+        print(f"[dry-run] 将安装到: {target.runner_dir / lutris_runner_name(tag)}")
         return 0
 
     print(f"校验 SHA512: {archive_path.name}")
@@ -1161,7 +1181,7 @@ def cmd_dwproton_install(args: argparse.Namespace) -> int:
             archive_path.parent.rmdir()
         except OSError:
             pass
-    print(f"已安装 DW-Proton {tag} -> {dest}")
+    print(f"已安装 DW-Proton {tag} -> {dest}（Lutris runner: {lutris_runner_name(tag)}）")
     print(f"Lutris 目标: {target.kind} ({target.runner_dir})")
     print("提示: 若 Lutris 正在运行，请完全重启 Lutris 后再选用该 runner。")
     return 0
@@ -1170,11 +1190,13 @@ def cmd_dwproton_install(args: argparse.Namespace) -> int:
 def cmd_dwproton_use(args: argparse.Namespace) -> int:
     versions = load_versions()
     tag = validate_tag(args.tag)
+    runner_name = lutris_runner_name(tag)
     target = resolve_target(args.target)
-    dest = target.runner_dir / tag
+    dest = target.runner_dir / runner_name
     if not is_runner_dir(dest):
         raise CliError(
-            f"未在 {target.runner_dir} 找到 runner {tag}；先运行: endfield-cn dwproton install {tag} --target {target.kind}"
+            f"未在 {target.runner_dir} 找到 runner {runner_name}；先运行: "
+            f"endfield-cn dwproton install {tag} --target {target.kind}"
         )
     rendered = render_installer(tag, sha_for_tag(versions, tag))
     out = expand_path(args.out) if args.out else default_render_path(tag)
@@ -1210,10 +1232,11 @@ def cmd_install(args: argparse.Namespace) -> int:
     versions = load_versions()
     tag = validate_tag(args.dwproton or versions["DWPROTON_TESTED"])
     target = resolve_target(args.target)
-    runner_path = target.runner_dir / tag
+    runner_name = lutris_runner_name(tag)
+    runner_path = target.runner_dir / runner_name
     if not is_runner_dir(runner_path):
         raise CliError(
-            f"未找到 runner {tag}（{target.runner_dir}）。先运行: "
+            f"未找到 runner {runner_name}（{target.runner_dir}）。先运行: "
             f"endfield-cn dwproton install {tag} --target {target.kind}"
         )
     if target.kind == "flatpak":
@@ -1265,7 +1288,8 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     print(f"已写入快照: {out}")
     print(
         f"环境: {report['host']['os']} / kernel {report['host']['kernel']} / "
-        f"Lutris {report['target']['kind']} / DW-Proton {report['versions']['DWPROTON_TESTED']}"
+        f"Lutris {report['target']['kind']} / DW-Proton {report['versions']['DWPROTON_TESTED']} "
+        f"({lutris_runner_name(report['versions']['DWPROTON_TESTED'])})"
     )
     return 0
 

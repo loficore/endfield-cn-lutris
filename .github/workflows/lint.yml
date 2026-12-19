@@ -47,7 +47,7 @@ jobs:
               text=True,
           ).stdout
           data = yaml.safe_load(rendered)
-          assert data["script"]["wine"]["version"], "missing pinned wine version"
+          assert data["script"]["wine"]["version"].endswith("-x86_64"), "missing pinned runner arch"
           assert "Hypergryph Launcher/Launcher.exe" in data["script"]["game"]["exe"]
           print("OK rendered pinned installer")
           PY

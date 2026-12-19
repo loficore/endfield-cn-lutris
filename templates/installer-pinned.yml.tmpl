@@ -1,12 +1,13 @@
 name: "Arknights: Endfield"
 game_slug: arknights-endfield
-version: "Launcher (CN) - {{DWPROTON_VERSION}}"
+version: "Launcher (CN) - {{DWPROTON_TAG}} ({{DWPROTON_RUNNER}})"
 slug: arknights-endfield-launcher-cn
 runner: wine
 description: 通过国服官方鹰角启动器安装《明日方舟：终末地》（国服官服，锁定 DW-Proton）
 notes: |
   仅支持国服官服（鹰角官方入口 channel=1/sub_channel=1）。
-  锁定 DW-Proton 版本：{{DWPROTON_VERSION}}
+  锁定 DW-Proton 版本：{{DWPROTON_TAG}}
+  Lutris runner 目录：{{DWPROTON_RUNNER}}
   DW-Proton SHA512：{{DWPROTON_SHA512}}
   配套工具与兼容性矩阵：https://github.com/loficore/endfield-cn-lutris
   本脚本由 loficore/endfield-cn-lutris 生成；Linux 属于非官方支持环境。
@@ -21,7 +22,7 @@ script:
     exe: drive_c/Program Files/Hypergryph Launcher/Launcher.exe
     prefix: $GAMEDIR
   wine:
-    version: "{{DWPROTON_VERSION}}"
+    version: "{{DWPROTON_RUNNER}}"
   system:
     env:
       LANG: zh_CN.UTF-8

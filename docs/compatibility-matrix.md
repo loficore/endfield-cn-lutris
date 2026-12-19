@@ -7,7 +7,7 @@
 | 项目 | 版本 |
 |---|---|
 | 服务器 | 国服官服（`channel=1, sub_channel=1`） |
-| DW-Proton | `dwproton-11.0-19` |
+| DW-Proton | `dwproton-11.0-19`（Lutris runner：`dwproton-11.0-19-x86_64`） |
 | 鹰角启动器 | `1.7.4.1704` |
 | 国服游戏包 | `1.7.2` |
 

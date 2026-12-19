@@ -34,8 +34,10 @@
    安装脚本会从官方发布地址（优先 GitHub 镜像）下载 `.tar.xz`，校验 SHA512 后解压到：
 
    ```text
-   ~/.var/app/net.lutris.Lutris/data/lutris/runners/wine/<tag>/
+   ~/.var/app/net.lutris.Lutris/data/lutris/runners/wine/<tag>-x86_64/
    ```
+
+   Lutris 会把 Wine 版本名规范化为带架构后缀的形式，因此目录名和脚本中的 `wine.version` 都是 `dwproton-11.0-19-x86_64`，不能只用裸 tag `dwproton-11.0-19`。
 
 4. 生成锁定版本脚本并启动 Lutris 安装器：
 
@@ -50,7 +52,7 @@
    ./scripts/endfield-cn render
    ```
 
-5. 在 Lutris 的安装向导中安装国服鹰角启动器。装完后在 Lutris 的游戏配置中确认 Wine 版本为脚本中锁定的 DW-Proton 版本（如 `dwproton-11.0-19`）。
+5. 在 Lutris 的安装向导中安装国服鹰角启动器。装完后在 Lutris 的游戏配置中确认 Wine 版本为脚本中锁定的 DW-Proton runner（如 `dwproton-11.0-19-x86_64`）。
 
 6. 启动游戏，登录国服账号并下载游戏本体。后续大版本更新请通过鹰角启动器进行。
 
