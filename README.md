@@ -1,5 +1,7 @@
 # endfield-cn-lutris
 
+简体中文 | [English](README.en.md)
+
 《明日方舟：终末地》国服官服（鹰角启动器）在 Linux / Lutris 下的安装脚本与兼容性维护工具。
 
 > 非官方项目，与鹰角网络无关。Linux 属于非官方支持环境，使用前请阅读文末风险说明。
@@ -10,6 +12,12 @@
 - 通过官方鹰角启动器安装、更新和启动游戏。
 - 使用 DW-Proton 作为 Wine runner。
 - 不覆盖 Steam 版、B 服，也不绕过官方启动器的父进程校验。
+
+## 文档
+
+- 兼容性矩阵：[简体中文](docs/compatibility-matrix.md) | [English](docs/compatibility-matrix.en.md)
+- 故障排查：[简体中文](docs/troubleshooting.md) | [English](docs/troubleshooting.en.md)
+- 发布与维护：[简体中文](docs/publishing.md) | [English](docs/publishing.en.md)
 
 ## 快速开始（Flatpak Lutris）
 

@@ -1,0 +1,99 @@
+name: Compatibility report (English)
+description: "Report a test result or issue running Arknights: Endfield CN official server with Lutris + DW-Proton"
+title: "[Compatibility] "
+labels:
+  - compatibility
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please run `./scripts/endfield-cn doctor` first, and use `./scripts/endfield-cn logs` if needed to collect a redacted diagnostics archive.
+        Inspect the archive before uploading and remove account names, UIDs, email addresses, chat logs and other private data. Do not upload game files or official installer packages.
+        中文模板见 [兼容性报告](?template=compatibility-report.yml)。
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Installs and enters the game
+        - Launcher installs but the game does not start
+        - Launcher installation fails
+        - Other issue
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: OS and kernel
+      placeholder: e.g. Fedora 45 Kinoite / 7.3.9-300.fc45.x86_64
+    validations:
+      required: true
+  - type: input
+    id: session
+    attributes:
+      label: Desktop session and GPU driver
+      placeholder: e.g. KDE Wayland / RTX 4060 Laptop / NVIDIA 620.85.02 / Vulkan 1.4.357
+    validations:
+      required: true
+  - type: dropdown
+    id: lutris
+    attributes:
+      label: Lutris installation and version
+      options:
+        - Flatpak (net.lutris.Lutris)
+        - Native package
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: dwproton
+    attributes:
+      label: DW-Proton version
+      placeholder: e.g. dwproton-11.0-19
+    validations:
+      required: true
+  - type: input
+    id: game_version
+    attributes:
+      label: Launcher and game versions
+      placeholder: e.g. launcher 1.7.4.1704 / game 1.7.2
+  - type: dropdown
+    id: prefix
+    attributes:
+      label: Prefix state
+      options:
+        - Fresh prefix
+        - Upgraded from an older prefix
+        - Restored from backup/reset
+        - Not sure
+  - type: dropdown
+    id: checks
+    attributes:
+      label: Checks completed
+      multiple: true
+      options:
+        - Installed the Hypergryph launcher
+        - Opened the launcher and saw the login screen
+        - Signed in
+        - Downloaded/updated the game client
+        - Reached the title screen
+        - Entered the game and ran for 10+ minutes
+        - Exited and launched again
+  - type: textarea
+    id: symptom
+    attributes:
+      label: Symptoms and reproduction steps
+      description: Describe what happened, any error codes/log snippets and whether it is reproducible
+    validations:
+      required: true
+  - type: input
+    id: error_code
+    attributes:
+      label: Error code or key log message
+      placeholder: e.g. errorCode 10100 / ACE ntoskrnl.exe.PsGetProcessExitStatus / libvulkan_lvp.so crash
+  - type: textarea
+    id: doctor
+    attributes:
+      label: doctor output or logs
+      description: Paste `./scripts/endfield-cn doctor` output or state whether a redacted logs archive is attached
+      render: text

@@ -33,6 +33,7 @@ jobs:
           yaml_files = [
               root / "installers/arknights-endfield-launcher-cn.yml",
               root / ".github/ISSUE_TEMPLATE/compatibility-report.yml",
+              root / ".github/ISSUE_TEMPLATE/compatibility-report.en.yml",
               root / ".github/workflows/lint.yml",
           ]
           for path in yaml_files:

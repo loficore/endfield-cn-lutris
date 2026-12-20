@@ -1,5 +1,7 @@
 # 故障排查
 
+简体中文 | [English](troubleshooting.en.md)
+
 先运行：
 
 ```bash
@@ -86,18 +88,19 @@ Flatpak Lutris 沙箱内只映射了 `/var/home/lofibass/...`，没有 `/home/lo
    - Flatpak Lutris：`~/.var/app/net.lutris.Lutris/data/lutris/runners/wine/<tag>-x86_64/`，应能看到 `proton` 和 `files/bin/wine`；
    - 原生 Lutris：`~/.local/share/lutris/runners/wine/<tag>-x86_64/`。
 
-Lutris 会把 Wine 版本名自动规范化为 `<tag>-x86_64`（例如 `dwproton-11.0-19-x86_64`）；如果 runner 目录少了 `-x86_64`，Lutris 会误以为 runner 未安装并尝试从 lutris.net 下载，报“无法获取 wine (...) 的信息”。
+   Lutris 会把 Wine 版本名自动规范化为 `<tag>-x86_64`（例如 `dwproton-11.0-19-x86_64`）；如果 runner 目录少了 `-x86_64`，Lutris 会误以为 runner 未安装并尝试从 lutris.net 下载，报“无法获取 wine (...) 的信息”。
+
+2. 完全退出并重启 Lutris（它只在启动时扫描 runner）。
+3. 检查 `umu-run`：
+   - 原生 Lutris 使用 Proton 类型 runner 可能需要安装 `umu-launcher`；
+   - Flatpak Lutris 由 `doctor` 检查沙盒内 `umu-run`。
+4. 用 `dwproton list --target flatpak` 或 `--target native` 核对已安装列表。
 
 ## 脚本里 `files` 缓存与 `pga_cache_path`
 
 - 不要把 `~/下载` 下的安装包直接用于 Flatpak Lutris（沙箱里没有 `/home/...` 路径）。
 - 离线/已下载安装包可以放进 Lutris 缓存：`~/.var/app/net.lutris.Lutris/cache/lutris/installer/arknights-endfield/setup/HypergryphLauncher_endfield_cn.exe`，并配置 `pga_cache_path` 指向 `.../cache/lutris/installer`，安装时选择默认的“Use Cache”。
 - 也可让 Lutris 按脚本 URL 自动下载到缓存（`Download`）。
-2. 完全退出并重启 Lutris（它只在启动时扫描 runner）。
-3. 检查 `umu-run`：
-   - 原生 Lutris 使用 Proton 类型 runner 可能需要安装 `umu-launcher`；
-   - Flatpak Lutris 由 `doctor` 检查沙盒内 `umu-run`。
-4. 用 `dwproton list --target flatpak` 或 `--target native` 核对已安装列表。
 
 ## 字体显示为方块
 

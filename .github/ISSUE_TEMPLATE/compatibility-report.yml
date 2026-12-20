@@ -9,6 +9,7 @@ body:
       value: |
         感谢反馈！请先运行 `./scripts/endfield-cn doctor`，必要时用 `./scripts/endfield-cn logs` 生成脱敏归档。
         上传前请自行检查日志，删除账号、UID、邮箱、聊天记录等隐私信息。请勿上传游戏本体或官方安装包。
+        English template: [Compatibility report (English)](?template=compatibility-report.en.yml)。
   - type: dropdown
     id: result
     attributes:
