@@ -17,7 +17,7 @@
 
 | 日期 | 系统 / 内核 | 会话 | GPU / 驱动 / Vulkan | Lutris | DW-Proton | 启动器 / 游戏 | 前缀状态 | 结果 | 备注 |
 |---|---|---|---|---|---|---|---|---|---|
-| 2026-12-20 | Fedora 45.20261217.0 Kinoite / 7.3.9-300.fc45.x86_64 | KDE Wayland | RTX 4060 Laptop 8GB / NVIDIA 620.85.02 / Vulkan 1.4.357 | Flatpak 0.5.23（umu 1.4.4，steamrt4） | `dwproton-11.0-19`（runner `dwproton-11.0-19-x86_64`） | 启动器 1.7.4.1704 / 游戏 1.7.2 | 全新前缀（`~/Games/arknights-endfield`） | 通过（已连续运行约 3 小时无异常；退出重进/大版本更新待补记录） | 默认 Vulkan 渲染；从 Lutris 启动 `Hypergryph Launcher/Launcher.exe`；需完整安装 Lutris 运行时组件；Flatpak NVIDIA 扩展更新后必须完全重启 Lutris 再启动游戏；运行中 NVIDIA GPU 使用约 5.9GB 显存、无新增崩溃 |
+| 2026-12-20 | Fedora 45.20261217.0 Kinoite / 7.3.9-300.fc45.x86_64 | KDE Wayland | RTX 4060 Laptop 8GB / NVIDIA 620.85.02 / Vulkan 1.4.357 | Flatpak 0.5.23（umu 1.4.4，steamrt4） | `dwproton-11.0-19`（runner `dwproton-11.0-19-x86_64`） | 启动器 1.7.4.1704 / 游戏 1.7.2 | 全新前缀（`~/Games/arknights-endfield`） | 通过（连续运行约 3 小时无异常；退出后重启 Lutris 再次进入游戏正常；大版本更新待补记录） | 默认 Vulkan 渲染；从 Lutris 启动 `Hypergryph Launcher/Launcher.exe`；需完整安装 Lutris 运行时组件；Flatpak NVIDIA 扩展更新后必须完全重启 Lutris 再启动游戏；运行中 NVIDIA GPU 使用约 5.9–6.6GB 显存、无新增崩溃；二次启动时 `HGCreateSwapchain` 实际 3 张图像 |
 
 ### 结果填写约定
 
@@ -36,7 +36,7 @@
 ## 待验证 / 已知问题
 
 - 游戏 1.6+ 版本 ACE 反作弊与不同 DW-Proton 版本的组合（当前 1.7.2 + `dwproton-11.0-19` 已验证）；
-- 退出后再次通过 Lutris 启动、以及未来大版本更新（连续运行约 3 小时已通过）；
+- 未来大版本更新（退出后重启 Lutris 再次启动已验证）；
 - Wayland 会话下窗口/输入法的长时间表现（基本启动验证通过）；
 - 使用 `--mirror` 通过 GitHub 代理前缀下载的可用性。
 

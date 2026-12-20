@@ -124,7 +124,8 @@ CI 位于 `.github/workflows/lint.yml`，会对 YAML 和模板渲染结果做解
 - [x] `endfield-cn` CLI
 - [x] 文档、兼容性矩阵模板、Issue 模板与 CI
 - [x] 本机 Flatpak Lutris 实测（安装、登录/下载、进入游戏、连续运行约 3 小时）
-- [ ] 退出重进/大版本更新复测
+- [x] 退出后重启 Lutris 再次进入游戏
+- [ ] 大版本更新复测
 - [ ] 提交 lutris.net
 
 ## 风险说明
