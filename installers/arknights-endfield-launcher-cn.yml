@@ -27,9 +27,9 @@ script:
         name: create_prefix
         arch: win64
         prefix: $GAMEDIR
-        description: 创建 64 位 Wine 前缀
+        description: Create a 64-bit Wine prefix.
     - task:
         name: wineexec
         executable: setup
         prefix: $GAMEDIR
-        description: 运行国服鹰角启动器安装程序
+        description: Run the official Hypergryph launcher installer.
