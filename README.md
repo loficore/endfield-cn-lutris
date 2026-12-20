@@ -123,7 +123,8 @@ CI 位于 `.github/workflows/lint.yml`，会对 YAML 和模板渲染结果做解
 - [x] 国服 Lutris 安装脚本
 - [x] `endfield-cn` CLI
 - [x] 文档、兼容性矩阵模板、Issue 模板与 CI
-- [ ] 本机 Flatpak Lutris 实测
+- [x] 本机 Flatpak Lutris 实测（安装、登录/下载、进入游戏）
+- [ ] 长时间运行/退出重进/大版本更新复测
 - [ ] 提交 lutris.net
 
 ## 风险说明

@@ -11,13 +11,13 @@
 | 鹰角启动器 | `1.7.4.1704` |
 | 国服游戏包 | `1.7.2` |
 
-> 以上来自 `versions.env` 与官方接口查询时间 2026-12-18；状态：**尚未在本机完成安装启动实测**。
+> 以上来自 `versions.env` 与官方接口查询时间 2026-12-18；状态：**2026-12-20 已在 Fedora 45 Kinoite 本机完成全新前缀安装、启动器登录/下载与进入游戏验证**。
 
 ## 已验证记录
 
 | 日期 | 系统 / 内核 | 会话 | GPU / 驱动 / Vulkan | Lutris | DW-Proton | 启动器 / 游戏 | 前缀状态 | 结果 | 备注 |
 |---|---|---|---|---|---|---|---|---|---|
-| （待填写） | | | | | | | | | |
+| 2026-12-20 | Fedora 45.20261217.0 Kinoite / 7.3.9-300.fc45.x86_64 | KDE Wayland | RTX 4060 Laptop 8GB / NVIDIA 620.85.02 / Vulkan 1.4.357 | Flatpak 0.5.23（umu 1.4.4，steamrt4） | `dwproton-11.0-19`（runner `dwproton-11.0-19-x86_64`） | 启动器 1.7.4.1704 / 游戏 1.7.2 | 全新前缀（`~/Games/arknights-endfield`） | 通过（已进入游戏，初步无异常；长时运行/重启/大版本更新待补记录） | 默认 Vulkan 渲染；从 Lutris 启动 `Hypergryph Launcher/Launcher.exe`；需完整安装 Lutris 运行时组件；Flatpak NVIDIA 扩展更新后必须完全重启 Lutris 再启动游戏 |
 
 ### 结果填写约定
 
@@ -35,10 +35,9 @@
 
 ## 待验证 / 已知问题
 
-- 国服启动器安装完成后 Lutris 是否会自动识别 `dwproton-*`，以及 Flatpak Lutris 内 `umu-run` 的可用性；
-- ~~`winetricks corefonts` 是否为国服启动器必需~~：实测 Flatpak Lutris 下 winetricks 任务因缺少 D3D Extras 运行时失败，已从脚本移除；需后续确认启动器字体显示正常；
-- 游戏 1.6+ 版本 ACE 反作弊与不同 DW-Proton 版本的组合；
-- Wayland 会话下窗口/输入法与启动器界面的表现；
+- 游戏 1.6+ 版本 ACE 反作弊与不同 DW-Proton 版本的组合（当前 1.7.2 + `dwproton-11.0-19` 已验证）；
+- 长时间运行稳定性、退出后再次通过 Lutris 启动、以及未来大版本更新（当前仅验证到进入游戏）；
+- Wayland 会话下窗口/输入法的长时间表现（基本启动验证通过）；
 - 使用 `--mirror` 通过 GitHub 代理前缀下载的可用性。
 
 ## 如何提交记录

@@ -58,6 +58,20 @@
 
 原脚本里的 `winetricks corefonts` 任务已移除：Flatpak Lutris 下它同样依赖 D3D Extras 组件，而国服启动器使用系统字体即可。
 
+## 卡在厂商 logo / 健康游戏声明后崩溃（Flatpak Lutris + NVIDIA）
+
+如果 `coredumpctl info` / 崩溃回溯出现 `libvulkan_lvp.so`（Mesa lavapipe），说明游戏在用 **CPU 软件 Vulkan**，不是 DW-Proton 或 ACE 的问题。常见原因是 Flatpak 更新了 NVIDIA GL 扩展，而旧的 Lutris/umu 进程仍持有旧扩展挂载，导致其中的 `GL/nvidia-620-*` 变为空目录：
+
+1. 完整退出所有 `net.lutris.Lutris` 进程：
+   ```bash
+   flatpak kill net.lutris.Lutris
+   ```
+2. 确认 `flatpak ps | grep -i lutris` 无输出后重新打开 Lutris；
+3. 重新从 Lutris 启动启动器；
+4. 进入游戏后可用 `nvidia-smi` 确认 `Endfield.exe` 使用 NVIDIA GPU，而不是只有 CPU 占用。
+
+另外默认使用启动器的 Vulkan 渲染；不要同时保留两个 TUN/代理接管（如 Clash Verge 的 TUN 与 net-merge）。
+
 ## umu 报 `bwrap: Can't chdir to /home/lofibass/下载: No such file or directory`
 
 Flatpak Lutris 沙箱内只映射了 `/var/home/lofibass/...`，没有 `/home/lofibass/...`。在安装向导里选择本地文件（Select File）时不要选 `~/下载/...` 下的 `HypergryphLauncher_endfield_cn.exe`：
